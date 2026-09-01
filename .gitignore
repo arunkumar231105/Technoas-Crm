@@ -59,3 +59,8 @@ merge-customer-docs.py
 Decoinks-Intern-Trainer-App-Prompt.md
 server/questions.json
 server/sample-source.json
+
+# Timestamped .env backups. The rules above match `.env` exactly, so a copy like
+# .env.bak.1788191290 slipped past them — and it holds the same credentials.
+.env.bak*
+**/.env.bak*
