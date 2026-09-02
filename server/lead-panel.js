@@ -209,7 +209,10 @@ export const FIELD_SECTION = Object.fromEntries([
 ].flatMap(([section, keys]) => keys.map((k) => [k, section])))
 
 // conversation (in-memory id / DB uuid / legacy_id) -> DB conversation row
-async function resolveIds(conversationId) {
+// Exported so the payment-link route can derive the same Printshop customer id
+// completeLead() uses — one definition, so the two can never disagree about
+// which customer a conversation belongs to.
+export async function resolveIds(conversationId) {
   const r = await dbQuery(
     `SELECT conversation_id, legacy_id, customer_id, channel
        FROM app.conversations
@@ -872,7 +875,9 @@ export async function getLeadScore(conversationId) {
   return { qualification, purchase_intent, temperature }
 }
 
-const stableUuidFromText = (text) => {
+// Exported so the payment-link route derives the same Printshop customer id
+// this file does — one definition, so the two cannot disagree.
+export const stableUuidFromText = (text) => {
   const h = createHash('md5').update(String(text)).digest('hex')
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`
 }
@@ -946,7 +951,10 @@ export async function completeLead(conversationId) {
   const customerName = bundle.customerName || [customer.first_name, customer.last_name].filter(Boolean).join(' ') || conv?.name || 'Unknown'
   const customerStatus = ['prospect', 'active', 'inactive', 'blocked', 'archived'].includes(String(customer.cust_status || '').toLowerCase())
     ? String(customer.cust_status).toLowerCase()
-    : 'prospect'
+    // 'active', matching Printshop's own default. A customer record is created
+    // when there is real business behind it, so calling every one a prospect
+    // said the wrong thing about people who had already ordered.
+    : 'active'
 
   const client = await getClient()
   let rows

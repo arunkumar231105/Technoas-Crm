@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import PaymentLinkBox from './PaymentLinkBox'
 import { api } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
@@ -254,14 +255,51 @@ function AddressBlock({ title, addr, filled, state, sameAs, onSame, onChange, on
       {!sameAs && (
         <div className="grid grid-cols-2 gap-1.5">
           <input key="contact" placeholder="Contact Person" value={a.contact || ''} onChange={(e) => set('contact', e.target.value)} className={`${INPUT} col-span-2`} />
-          {[['line1', 'Address Line 1'], ['line2', 'Address Line 2'], ['city', 'City'], ['state', 'State'], ['zip', 'ZIP'], ['country', 'Country']].map(([kk, ph]) => (
+          {[['line1', 'Address Line 1'], ['line2', 'Address Line 2'], ['city', 'City']].map(([kk, ph]) => (
             <input key={kk} placeholder={ph} value={a[kk] || ''} onChange={(e) => set(kk, e.target.value)} className={INPUT} />
           ))}
+          {/*
+            State and country are chosen, not typed. A carrier wants a two-letter
+            state code; typed by hand the same state arrives three different ways
+            and the label is rejected. Anything already stored that is not in the
+            list is kept as an extra option rather than silently dropped.
+          */}
+          <select key="state" value={a.state || ''} onChange={(e) => set('state', e.target.value)} className={INPUT}>
+            <option value="">State…</option>
+            {a.state && !US_STATES.some(([c]) => c === a.state) && <option value={a.state}>{a.state}</option>}
+            {US_STATES.map(([code, name]) => <option key={code} value={code}>{code} — {name}</option>)}
+          </select>
+          <input key="zip" placeholder="ZIP" value={a.zip || ''} onChange={(e) => set('zip', e.target.value)} className={INPUT} />
+          <select key="country" value={a.country || 'United States'} onChange={(e) => set('country', e.target.value)} className={`${INPUT} col-span-2`}>
+            {a.country && !COUNTRIES.includes(a.country) && <option value={a.country}>{a.country}</option>}
+            {COUNTRIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
         </div>
       )}
     </div>
   )
 }
+
+
+// The fifty states plus DC and the territories Printshop ships to, as the two
+// letter codes carriers actually want. Typed by hand these arrive as "Calif.",
+// "california" and "CA " on three different leads, and a shipping label needs
+// one of them.
+const US_STATES = [
+  ['AL','Alabama'],['AK','Alaska'],['AZ','Arizona'],['AR','Arkansas'],['CA','California'],
+  ['CO','Colorado'],['CT','Connecticut'],['DE','Delaware'],['DC','District of Columbia'],
+  ['FL','Florida'],['GA','Georgia'],['HI','Hawaii'],['ID','Idaho'],['IL','Illinois'],
+  ['IN','Indiana'],['IA','Iowa'],['KS','Kansas'],['KY','Kentucky'],['LA','Louisiana'],
+  ['ME','Maine'],['MD','Maryland'],['MA','Massachusetts'],['MI','Michigan'],['MN','Minnesota'],
+  ['MS','Mississippi'],['MO','Missouri'],['MT','Montana'],['NE','Nebraska'],['NV','Nevada'],
+  ['NH','New Hampshire'],['NJ','New Jersey'],['NM','New Mexico'],['NY','New York'],
+  ['NC','North Carolina'],['ND','North Dakota'],['OH','Ohio'],['OK','Oklahoma'],['OR','Oregon'],
+  ['PA','Pennsylvania'],['RI','Rhode Island'],['SC','South Carolina'],['SD','South Dakota'],
+  ['TN','Tennessee'],['TX','Texas'],['UT','Utah'],['VT','Vermont'],['VA','Virginia'],
+  ['WA','Washington'],['WV','West Virginia'],['WI','Wisconsin'],['WY','Wyoming'],
+  ['PR','Puerto Rico'],['VI','U.S. Virgin Islands'],['GU','Guam'],['AS','American Samoa'],
+]
+const COUNTRIES = ['United States', 'Canada', 'United Kingdom', 'Australia', 'Other']
 
 function SizeBreakdown({ rows, total, filled, state, onChange, onValidate, auditInfo }) {
   const list = Array.isArray(rows) ? rows : []
@@ -1530,13 +1568,16 @@ export default function LeadPanel({ conv, onClose }) {
           <p className="text-[10px] text-slate-400">Capture billing before the Sales Order is created. Each field saves with the lead as soon as you validate it.</p>
         </div>)}
 
+        {/*
+          Payment is one thing here: raise a link and send it. The manual entry
+          form that used to sit underneath was removed at the owner's request —
+          an agent in this inbox asks for money, they do not do bookkeeping, and
+          a payment taken another way is recorded in Printshop where the ledger
+          actually lives. The pay_* fields still exist on the lead; nothing is
+          shown for them here.
+        */}
         {tab === 'payment' && (<div className="space-y-3">
-          <div className={grid}>{renderFields(PAY_FIELDS)}</div>
-          {Number(vals.pay_fee) > 0 && (
-            <div className="rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px]"><span className="text-slate-500">Net received (after fee):</span> <span className="font-bold text-emerald-700">${Math.max(0, (Number(vals.pay_amount) || 0) - (Number(vals.pay_fee) || 0)).toFixed(2)}</span></div>
-          )}
-          <div className={grid}><Field k="pay_notes" label="Payment Notes" type="textarea" val={vals.pay_notes} filled={filled.pay_notes} state={fs.pay_notes} onChange={(v) => setVal('pay_notes', v)} onValidate={validate('pay_notes')} locked={!canValidate('payment')} auditInfo={audit['pay_notes']} /></div>
-          <p className="text-[10px] text-slate-400">Customer payment record — AI pre-fills from the data, the agent validates each field. Only the last 4 account digits are stored (sensitive data).</p>
+          <PaymentLinkBox conversationId={cid} />
         </div>)}
 
         {tab === 'order' && (<div className="space-y-3">

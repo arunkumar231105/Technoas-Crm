@@ -12,7 +12,7 @@ import { QdrantClient, qdrantConfigured } from './qdrant.js'
 import { aiConfigured, anthropicConfigured, aiModels, chatModels, providerOf, embed, chatJSON, chatText, chatMessages, getUsageStats } from './ai.js'
 import { profileFromTranscript } from './build-profiles.js'
 import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker } from './artwork-capture.js'
-import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
+import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit, resolveIds, stableUuidFromText } from './lead-panel.js'
 import { listStyles, getStyle } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
 import { cwEnabled, cwShadowMode, cwSendEnabled, cwStoreShadow, cwSendMessage, cwSendToPsid, cwSendFileToPsid, cwConvForPsid, cwShadowStats, cwReconcile, startChatwootReconcile, cwInstagramConversations, cwContactAvatars } from './chatwoot.js'
@@ -2575,6 +2575,73 @@ app.post('/api/leads/complete/:id', authRequired, async (req, res) => {
 
 // ---- BlankTex Product Master (read-only) — Lead Panel ka style picker ----
 // Decoinks ke /products jaisa hi source, taaki dono jagah wahi DIGI styles/colors/sizes/SKU dikhein.
+
+// ---- Printshop payment links ----------------------------------------------
+// An agent lives in this inbox all day. Making them open Printshop just to ask a
+// customer for money loses the thread and the context; these three routes let
+// the Payment tab do it here.
+//
+// Printshop remains the system of record throughout: it mints the link, it takes
+// the payment, and the payment lands in its ledger. This is a relay, and holds
+// no payment logic of its own — there is exactly one implementation of a payment
+// link and it is not this one.
+const DECOINKS_API = (process.env.DECOINKS_API_URL || '').replace(/\/+$/, '')
+const DECOINKS_SERVICE_SECRET = process.env.DECOINKS_SERVICE_SECRET || ''
+
+async function decoinks(path, { method = 'GET', body } = {}) {
+  if (!DECOINKS_API || !DECOINKS_SERVICE_SECRET) {
+    const e = new Error('Printshop is not connected. An admin must set DECOINKS_API_URL and DECOINKS_SERVICE_SECRET.')
+    e.status = 503; throw e
+  }
+  const res = await fetch(`${DECOINKS_API}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Decoinks-SSO-Secret': DECOINKS_SERVICE_SECRET },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const parsed = await res.json().catch(() => null)
+  if (!res.ok) {
+    const e = new Error(parsed?.error || parsed?.message || `Printshop said ${res.status}`)
+    e.status = res.status; throw e
+  }
+  return parsed?.data ?? parsed
+}
+
+// Search Printshop's customers, so the agent picks a real one rather than typing
+// a name that would leave the money attached to nobody.
+app.get('/api/payment-link/customers', authRequired, async (req, res) => {
+  try { res.json({ data: await decoinks(`/api/payment-links/service/customers?search=${encodeURIComponent(req.query.search || '')}`) }) }
+  catch (e) { res.status(e.status || 500).json({ error: e.message }) }
+})
+
+// Has this lead reached Printshop yet? The customer id is derived the same way
+// completeLead() derives it, so the answer is "not until you Submit/Complete".
+app.get('/api/payment-link/lead-customer/:id', authRequired, async (req, res) => {
+  try {
+    const co = await resolveIds(req.params.id)
+    if (!co) return res.status(404).json({ error: 'Conversation not found' })
+    const customerId = stableUuidFromText(`crm-customer:${co.customer_id || co.legacy_id || req.params.id}`)
+    try {
+      res.json({ data: { ...(await decoinks(`/api/payment-links/service/customers/${customerId}`)), ready: true } })
+    } catch (err) {
+      if (err.status === 404) {
+        return res.json({ data: { ready: false, customerId,
+          reason: 'This lead is not in Printshop yet. Fill the Customer tab and press Submit / Complete first.' } })
+      }
+      throw err
+    }
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
+})
+
+app.post('/api/payment-link', authRequired, async (req, res) => {
+  try {
+    const { customerId, itemAmount, shippingAmount, currency, description } = req.body || {}
+    res.json({ data: await decoinks('/api/payment-links/service/advance', {
+      method: 'POST',
+      body: { customerId, itemAmount, shippingAmount, currency, description },
+    }) })
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
+})
+
 app.get('/api/catalog/styles', authRequired, async (req, res) => {
   try { res.json(await listStyles({ search: req.query.search || '', limit: req.query.limit })) }
   catch (e) { res.status(e.status || 500).json({ error: e.message }) }
