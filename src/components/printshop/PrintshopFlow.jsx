@@ -1,0 +1,462 @@
+// ============================================================
+// The Customer → Quotation → Invoice flow, as the agent sees it in the lead
+// panel. Printshop holds every record; this is only the wiring.
+//
+//   Customer tab  Printshop's New Customer form, pre-filled from this chat.
+//                 Saving it is what turns the lead into a customer. Once there
+//                 is one it says so, and offers New Quotation.
+//   Quote tab     Every quotation this customer has, and Printshop's New
+//                 Quotation form to add another — because a customer orders
+//                 again next week and that is a second quote, not an edit of
+//                 the first. Save → Preview → Send to Chat.
+//   Invoice tab   Convert to Invoice from a quotation opens Printshop's New
+//                 Invoice form with everything already filled; the agent
+//                 changes what needs changing and saves. Both previews —
+//                 short and long — then Send to Chat.
+// ============================================================
+import { useCallback, useEffect, useState } from 'react'
+import { api } from '../../lib/api.js'
+import { printshop } from '../../lib/printshop.js'
+import { PrintshopCustomerForm } from './PrintshopCustomerForm.jsx'
+import { PrintshopQuoteForm } from './PrintshopQuoteForm.jsx'
+import { PrintshopInvoiceForm } from './PrintshopInvoiceForm.jsx'
+import { QuotePreview } from './QuotePreview.jsx'
+import { InvoicePreview } from './InvoicePreview.jsx'
+import { InvoiceReceiptPreview } from './InvoiceReceiptPreview.jsx'
+import '../../styles/printshop-forms.css'
+
+const money = (n, cur = 'USD') => {
+  const v = Number(n ?? 0) || 0
+  try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur }).format(v) }
+  catch { return `$${v.toFixed(2)}` }
+}
+const shortDate = (d) => d ? new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'
+
+/**
+ * Everything the Customer, Quote and Invoice tabs need, loaded once. Lift this
+ * into the panel and hand the result to all three, so saving on one is
+ * immediately what the others read.
+ */
+export function usePrintshopLead(conversationId) {
+  const [state, setState] = useState({
+    loading: true, error: '', link: null, customer: null,
+    quotations: [], invoices: [], prefill: null, agent: null,
+  })
+  // The quotation the agent pressed "Convert to Invoice" on. Held here rather
+  // than in the Quote tab so it survives the switch to the Invoice tab.
+  const [invoiceFromQuote, setInvoiceFromQuote] = useState(null)
+
+  const load = useCallback(async () => {
+    if (!conversationId) return
+    setState((s) => ({ ...s, loading: true, error: '' }))
+    try {
+      const r = await printshop.lead(conversationId)
+      setState({
+        loading: false, error: '', link: r.link, customer: r.customer,
+        quotations: r.quotations || [], invoices: r.invoices || [],
+        prefill: r.prefill, agent: r.agent,
+      })
+    } catch (e) {
+      setState({
+        loading: false, error: e?.message || 'Printshop could not be reached',
+        link: null, customer: null, quotations: [], invoices: [], prefill: null, agent: null,
+      })
+    }
+  }, [conversationId])
+
+  useEffect(() => { load() }, [load])
+
+  return { ...state, invoiceFromQuote, setInvoiceFromQuote, reload: load }
+}
+
+/* ── Shared pieces ────────────────────────────────────────────────────────── */
+
+function Unavailable({ error, onRetry }) {
+  return (
+    <div className="rounded-lg border border-dashed border-rose-200 bg-rose-50/50 p-5 text-center">
+      <p className="text-[12px] font-semibold text-rose-700">Printshop is not reachable</p>
+      <p className="mt-1 text-[11px] text-rose-600">{error}</p>
+      <button onClick={onRetry} className="mt-3 rounded-md border border-rose-200 bg-white px-3 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50">
+        Try again
+      </button>
+    </div>
+  )
+}
+
+const Loading = () => <div className="py-10 text-center text-[12px] text-slate-400">Loading Printshop…</div>
+
+function NoCustomerYet({ onGoToCustomer, what }) {
+  return (
+    <div className="rounded-lg border border-dashed border-amber-200 bg-amber-50/60 p-5 text-center">
+      <p className="text-[12px] font-semibold text-amber-800">This lead is not a customer yet</p>
+      <p className="mt-1 text-[11px] text-amber-700">
+        Printshop needs a customer before {what} can belong to anyone.
+      </p>
+      <button onClick={onGoToCustomer} className="mt-3 rounded-md bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700">
+        Create the customer →
+      </button>
+    </div>
+  )
+}
+
+const STATUS_TONE = {
+  Draft: 'bg-slate-100 text-slate-600',
+  Sent: 'bg-sky-100 text-sky-700',
+  Approved: 'bg-emerald-100 text-emerald-700',
+  Paid: 'bg-emerald-100 text-emerald-700',
+  'Partially Paid': 'bg-amber-100 text-amber-700',
+  Overdue: 'bg-rose-100 text-rose-700',
+  Rejected: 'bg-rose-100 text-rose-700',
+  Expired: 'bg-rose-100 text-rose-700',
+  Void: 'bg-slate-200 text-slate-500',
+}
+const StatusChip = ({ status }) => (
+  <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${STATUS_TONE[status] || 'bg-slate-100 text-slate-600'}`}>{status}</span>
+)
+
+/**
+ * The document as a picture, into the conversation — so the customer sees it in
+ * the chat rather than a link they have to open. Photographs whatever is on
+ * screen inside `selector`, which is a preview rendered from what Printshop
+ * stored, so what is sent is what Printshop holds.
+ */
+async function sendDocumentToChat({ conversationId, selector, fileName, caption }) {
+  const node = document.querySelector(selector)
+  if (!node) throw new Error('The preview is not open')
+  const { default: html2canvas } = await import('html2canvas')
+  const canvas = await html2canvas(node, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false })
+  // The same endpoint the chat composer uses to send an image, so the document
+  // arrives in the conversation like any other attachment.
+  await api.post('/api/meta/send-file', {
+    conversationId,
+    fileName,
+    fileType: 'image/png',
+    dataBase64: canvas.toDataURL('image/png'),
+    text: caption,
+    clientTs: Date.now(),
+    clientId: `doc-${fileName}`,
+  })
+}
+
+/** A full-screen preview with a Send to Chat button. */
+function PreviewModal({ title, tabs, active, onTab, sending, onSend, onClose, children }) {
+  return (
+    <div className="fixed inset-0 z-[60] bg-slate-900/60 p-3" onClick={() => !sending && onClose()}>
+      <div className="mx-auto flex h-full w-full max-w-5xl flex-col overflow-hidden rounded-xl bg-white shadow-pop" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+          <div className="flex min-w-0 items-center gap-3">
+            <h3 className="truncate text-[12px] font-bold text-slate-800">{title}</h3>
+            {tabs && (
+              <div className="flex shrink-0 gap-1 rounded-lg bg-slate-100 p-0.5">
+                {tabs.map(([key, label]) => (
+                  <button key={key} onClick={() => onTab(key)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${active === key ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button onClick={onSend} disabled={sending}
+              className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+              {sending ? 'Sending…' : '➤ Send to Chat'}
+            </button>
+            <button onClick={onClose} disabled={sending}
+              className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Close</button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-auto bg-slate-100">{children}</div>
+      </div>
+    </div>
+  )
+}
+
+/* ── Customer tab ─────────────────────────────────────────────────────────── */
+
+export function PrintshopCustomerTab({ conversationId, lead, onGoToQuote, notify }) {
+  if (lead.loading) return <Loading />
+  if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
+
+  return (
+    <div className="ps-embed-shell">
+      {lead.customer && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
+          <div>
+            <p className="text-[12px] font-bold text-emerald-800">
+              ✓ Customer already created — {lead.customer.customer_number}
+            </p>
+            <p className="mt-0.5 text-[11px] text-emerald-700">
+              {lead.customer.name}{lead.customer.company_name ? ` · ${lead.customer.company_name}` : ''}
+              {lead.quotations.length > 0 && ` · ${lead.quotations.length} quotation${lead.quotations.length > 1 ? 's' : ''} so far`}
+            </p>
+          </div>
+          <button onClick={() => onGoToQuote?.()} className="shrink-0 rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700">
+            + New Quotation →
+          </button>
+        </div>
+      )}
+
+      <PrintshopCustomerForm
+        conversationId={conversationId}
+        prefill={lead.prefill}
+        existingCustomer={lead.customer}
+        notify={notify}
+        onSaved={() => lead.reload()}
+        onConvertToQuote={() => onGoToQuote?.()}
+      />
+    </div>
+  )
+}
+
+/* ── Quote tab ────────────────────────────────────────────────────────────── */
+
+export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
+  const [preview, setPreview] = useState(null)   // the quote being previewed
+  const [sending, setSending] = useState(false)
+  // A saved quote is finished; the form is only shown while writing a new one.
+  const [composing, setComposing] = useState(false)
+
+  // A customer with no quotations yet goes straight to the form — there is
+  // nothing to list, and one click less is one click less.
+  useEffect(() => {
+    if (!lead.loading && lead.customer && lead.quotations.length === 0) setComposing(true)
+  }, [lead.loading, lead.customer, lead.quotations.length])
+
+  if (lead.loading) return <Loading />
+  if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
+  if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a quotation" /></div>
+
+  const sendToChat = async (quote) => {
+    setSending(true)
+    try {
+      const full = await printshop.quotations.get(quote.id)
+      setPreview(full)
+      await new Promise((r) => setTimeout(r, 400))   // let the preview paint
+      await sendDocumentToChat({
+        conversationId,
+        selector: '.ps-quote-print .page',
+        fileName: `${full.quote_number}.png`,
+        caption: `Quotation ${full.quote_number}`,
+      })
+      // It has genuinely gone to the customer, so it is Sent — recorded in
+      // Printshop, by Printshop's own status rules.
+      if (full.status === 'Draft') {
+        try { await printshop.quotations.setStatus(full.id, 'Sent'); lead.reload() }
+        catch (e) { notify?.(`Sent to the chat, but Printshop still shows it as Draft: ${e.message}`, 'error') }
+      }
+      notify?.(`Quotation ${full.quote_number} sent to the chat`, 'success')
+    } catch (e) {
+      notify?.(e?.message || 'The quotation could not be sent', 'error')
+    } finally { setSending(false) }
+  }
+
+  const convertToInvoice = async (row) => {
+    try {
+      lead.setInvoiceFromQuote(await printshop.quotations.get(row.id))
+      onGoToInvoice?.()
+    } catch (e) { notify?.(e?.message || 'Quotation could not be loaded', 'error') }
+  }
+
+  return (
+    <div className="ps-embed-shell">
+      {/* Every quotation this customer has. */}
+      <div className="mb-4 rounded-lg border border-slate-200">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+          <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            Quotations for {lead.customer.name} ({lead.quotations.length})
+          </h4>
+          <button onClick={() => setComposing((c) => !c)}
+            className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700">
+            {composing ? '✕ Close form' : '+ New Quotation'}
+          </button>
+        </div>
+        {lead.quotations.length === 0 ? (
+          <p className="px-3 py-4 text-center text-[11px] text-slate-400">No quotations yet — the form below writes the first one.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {lead.quotations.map((q) => (
+              <div key={q.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
+                <span className="text-[12px] font-bold text-slate-800">{q.quote_number}</span>
+                <StatusChip status={q.status} />
+                <span className="text-[11px] text-slate-500">{shortDate(q.created_at)}</span>
+                <span className="text-[11px] capitalize text-slate-500">{q.order_type || '—'}</span>
+                <span className="text-[12px] font-semibold text-slate-800">{money(q.total, q.currency)}</span>
+                {q.invoice_number && <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">→ {q.invoice_number}</span>}
+                <div className="ml-auto flex shrink-0 gap-1.5">
+                  <button onClick={async () => {
+                    try { setPreview(await printshop.quotations.get(q.id)) }
+                    catch (e) { notify?.(e?.message || 'Preview could not be loaded', 'error') }
+                  }} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Preview</button>
+                  <button onClick={() => sendToChat(q)} disabled={sending}
+                    className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Send to Chat</button>
+                  <button onClick={() => convertToInvoice(q)}
+                    className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">
+                    {q.invoice_number ? 'Open Invoice' : 'Convert to Invoice'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {composing && (
+        <PrintshopQuoteForm
+          // A fresh form per attempt: starting a second quotation must not
+          // inherit the first one's rows.
+          key={`quote-${lead.quotations.length}`}
+          conversationId={conversationId}
+          leadNumber={lead.link?.lead_number || ''}
+          agentName={lead.agent?.name || ''}
+          prefill={lead.prefill}
+          customer={lead.customer}
+          savedQuote={null}
+          notify={notify}
+          onCreateCustomer={onGoToCustomer}
+          onSaved={async (q) => { setComposing(false); await lead.reload(); setPreview(q) }}
+          onPreview={async (id) => {
+            try { setPreview(await printshop.quotations.get(id)) }
+            catch (e) { notify?.(e?.message || 'Preview could not be loaded', 'error') }
+          }}
+          onSendToChat={sendToChat}
+        />
+      )}
+
+      {preview && (
+        <PreviewModal
+          title={`Quotation preview — ${preview.quote_number}`}
+          sending={sending}
+          onSend={() => sendToChat(preview)}
+          onClose={() => setPreview(null)}>
+          <QuotePreview quote={preview} notify={notify} />
+        </PreviewModal>
+      )}
+    </div>
+  )
+}
+
+/* ── Invoice tab ──────────────────────────────────────────────────────────── */
+
+export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGoToQuote, notify }) {
+  const [preview, setPreview] = useState(null)     // the invoice being previewed
+  const [previewKind, setPreviewKind] = useState('long')
+  const [sending, setSending] = useState(false)
+
+  if (lead.loading) return <Loading />
+  if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
+  if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="an invoice" /></div>
+
+  const quote = lead.invoiceFromQuote
+
+  const openPreview = async (invoiceOrId, kind = 'long') => {
+    try {
+      setPreviewKind(kind)
+      setPreview(typeof invoiceOrId === 'string' ? await printshop.invoices.get(invoiceOrId) : invoiceOrId)
+    } catch (e) { notify?.(e?.message || 'Invoice could not be loaded', 'error') }
+  }
+
+  const sendToChat = async (invoice, kind = previewKind) => {
+    setSending(true)
+    try {
+      const full = invoice.items ? invoice : await printshop.invoices.get(invoice.id)
+      setPreviewKind(kind)
+      setPreview(full)
+      await new Promise((r) => setTimeout(r, 500))   // let the preview paint
+      const isShort = kind === 'short'
+      await sendDocumentToChat({
+        conversationId,
+        selector: isShort ? '.ps-invoice-receipt .receipt-wrap' : '.ps-invoice-print .page',
+        fileName: `${full.invoice_number}${isShort ? '-short' : ''}.png`,
+        caption: `Invoice ${full.invoice_number}`,
+      })
+      // It has genuinely reached the customer, so it is Sent — recorded in
+      // Printshop, by Printshop's own status rules. A settled invoice is left
+      // alone: Draft → Sent is the only move this makes.
+      if (full.status === 'Draft') {
+        try { await printshop.invoices.setStatus(full.id, 'Sent'); lead.reload() }
+        catch (e) { notify?.(`Sent to the chat, but Printshop still shows it as Draft: ${e.message}`, 'error') }
+      }
+      notify?.(`Invoice ${full.invoice_number} sent to the chat`, 'success')
+    } catch (e) {
+      notify?.(e?.message || 'The invoice could not be sent', 'error')
+    } finally { setSending(false) }
+  }
+
+  return (
+    <div className="ps-embed-shell">
+      {/* Every invoice this customer has. */}
+      <div className="mb-4 rounded-lg border border-slate-200">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+          <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            Invoices for {lead.customer.name} ({lead.invoices.length})
+          </h4>
+          {quote && (
+            <button onClick={() => lead.setInvoiceFromQuote(null)}
+              className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">
+              ✕ Close form
+            </button>
+          )}
+        </div>
+        {lead.invoices.length === 0 ? (
+          <p className="px-3 py-4 text-center text-[11px] text-slate-400">
+            No invoices yet — open a quotation on the Quote tab and press{' '}
+            <button onClick={onGoToQuote} className="font-semibold text-brand-600 underline">Convert to Invoice</button>.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {lead.invoices.map((inv) => (
+              <div key={inv.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
+                <span className="text-[12px] font-bold text-slate-800">{inv.invoice_number}</span>
+                <StatusChip status={inv.status} />
+                <span className="text-[11px] text-slate-500">{shortDate(inv.issue_date || inv.created_at)}</span>
+                {inv.quote_number && <span className="text-[11px] text-slate-400">from {inv.quote_number}</span>}
+                <span className="text-[12px] font-semibold text-slate-800">{money(inv.total, inv.currency)}</span>
+                {Number(inv.balance_due) > 0 && <span className="text-[11px] text-rose-600">due {money(inv.balance_due, inv.currency)}</span>}
+                <div className="ml-auto flex shrink-0 gap-1.5">
+                  <button onClick={() => openPreview(inv.id, 'short')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Short</button>
+                  <button onClick={() => openPreview(inv.id, 'long')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Long</button>
+                  <button onClick={() => sendToChat(inv, 'long')} disabled={sending}
+                    className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {quote ? (
+        <PrintshopInvoiceForm
+          key={`invoice-${quote.id}`}
+          conversationId={conversationId}
+          quote={quote}
+          agentName={lead.agent?.name || ''}
+          savedInvoice={null}
+          notify={notify}
+          onSaved={async (inv) => { await lead.reload(); if (inv) { setPreview(inv); setPreviewKind('long') } }}
+          onPreview={(inv, kind) => { setPreview(inv); setPreviewKind(kind || 'long') }}
+        />
+      ) : (
+        <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-6 text-center text-[11px] text-slate-400">
+          Pick a quotation on the Quote tab and press <strong>Convert to Invoice</strong> to open the invoice form here,
+          filled in from that quotation.
+        </p>
+      )}
+
+      {preview && (
+        <PreviewModal
+          title={`Invoice preview — ${preview.invoice_number}`}
+          tabs={[['short', '🧾 Short'], ['long', '📄 Long']]}
+          active={previewKind}
+          onTab={setPreviewKind}
+          sending={sending}
+          onSend={() => sendToChat(preview, previewKind)}
+          onClose={() => setPreview(null)}>
+          {previewKind === 'short'
+            ? <InvoiceReceiptPreview invoice={preview} notify={notify} />
+            : <InvoicePreview invoice={preview} notify={notify} />}
+        </PreviewModal>
+      )}
+    </div>
+  )
+}

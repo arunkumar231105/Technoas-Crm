@@ -3,6 +3,8 @@ import PaymentLinkBox from './PaymentLinkBox'
 import { api } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
+import { useToast } from './ToastContext.jsx'
+import { usePrintshopLead, PrintshopCustomerTab, PrintshopQuoteTab, PrintshopInvoiceTab } from './printshop/PrintshopFlow.jsx'
 
 // Field audit tag — kis user ne KAB validate/update kiya.
 const fmtAudit = (at) => { try { return new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) } catch { return '' } }
@@ -149,7 +151,9 @@ const ORDER_FIELDS = [
 const TAB_KEYS = {
   lead: [...LEAD_FIELDS.map((f) => f[0]), 'lost_reason'],
   customer: [...CUST_FIELDS.map((f) => f[0]), 'shipping_address', 'billing_address'],
-  product: [...PROD_FIELDS.map((f) => f[0]), 'size_breakdown', 'print_locations', 'special_instructions', ...ART_FIELDS.map((f) => f[0])],
+  // No 'product' tab any more — see TABS below. The keys stay out of TAB_KEYS so
+  // nothing in the Pending list can link to a tab that is not there.
+
   shipping: [...SHIP_FIELDS.map((f) => f[0])],
   quote: [...QUOTE_FIELDS.map((f) => f[0]), 'line_items', 'quote_notes'],
   invoice: [...INVOICE_FIELDS.map((f) => f[0]), 'invoice_lines', 'invoice_notes'],
@@ -1103,15 +1107,15 @@ function DocPreview({ html, title, onClose }) {
 }
 
 // derived "missing / blocking" for the bottom strip
+// The strip along the bottom. Product type, Quantity and Artwork used to be
+// listed here and to link to the Product & Artwork tab; that tab is gone and the
+// product detail lives on the quotation now, so a chip for them would point at
+// nothing and could never be cleared.
 function computeMissing(vals, hasQuote) {
   const items = []
-  if (!hasVal(vals.product_type)) items.push({ label: 'Product type', level: 'block' })
-  if (!hasVal(vals.total_quantity)) items.push({ label: 'Quantity', level: 'block' })
-  const arts = String(vals.artwork_status || '')
-  if (!/received|review|approved|changes/i.test(arts)) items.push({ label: 'Artwork', level: 'block' })
   if (!hasVal(vals.shipping_address?.zip)) items.push({ label: 'Shipping ZIP', level: 'warn' })
   if (!hasVal(vals.required_delivery_date) && !hasVal(vals.event_date)) items.push({ label: 'Delivery date', level: 'warn' })
-  if (!hasQuote) items.push({ label: 'Quote', level: 'warn' })
+  if (!hasQuote) items.push({ label: 'Quote', level: 'block' })
   return items
 }
 
@@ -1137,6 +1141,16 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohBusy, setOhBusy] = useState(false)
 
   const cid = conv?.id
+  const toast = useToast()
+  // Printshop: what this conversation has already produced there (customer,
+  // quotation) plus the values its forms open with. Loaded once here so the
+  // Customer and Quote tabs agree — saving the customer on one is immediately
+  // what the other auto-fills from.
+  const psLead = usePrintshopLead(cid)
+  // The quotation form is a page, not a column — opening its tab in the narrow
+  // panel would show a squeezed table. Expanding is still the agent's to undo;
+  // this only runs when the tab changes.
+  useEffect(() => { if (tab === 'quote' || tab === 'invoice') setWide(true) }, [tab])
   // load any previously generated order-history summary for this conversation (per-browser)
   useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt('') }, [cid])
   const generateOrderHistory = async () => {
@@ -1307,7 +1321,14 @@ export default function LeadPanel({ conv, onClose }) {
     return 'Cold'
   }, [score, vals.purchase_intent])
 
-  const missing = useMemo(() => computeMissing(vals, hasVal(vals.grand_total) || (Array.isArray(vals.line_items) && vals.line_items.length > 0)), [vals])
+  // A quotation now counts as done when Printshop has one for this conversation,
+  // not only when the panel's own captured figures are filled — otherwise the
+  // strip below reads "Quote missing" beside a quote that exists and has been
+  // sent to the customer.
+  const hasQuote = (psLead.quotations?.length || 0) > 0
+    || hasVal(vals.grand_total)
+    || (Array.isArray(vals.line_items) && vals.line_items.length > 0)
+  const missing = useMemo(() => computeMissing(vals, hasQuote), [vals, hasQuote])
 
   const canValidate = (section) => can('validate:' + section)   // role permission per Lead Panel section
   // PENDING — woh fields jinme value hai par abhi tak "Saved" nahi (validate baaki), AUR jinhe
@@ -1358,7 +1379,14 @@ export default function LeadPanel({ conv, onClose }) {
     api.get(`/api/leads/score/${encodeURIComponent(cid)}`).then((s) => s?.qualification && setScore(s.qualification)).catch(() => {})
   }
 
-  const TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['orderhistory', 'Order History'], ['product', 'Product & Artwork'], ['shipping', 'Delivery'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['payment', 'Payment'], ['order', 'Sales Order']]
+  // The order the work actually happens in: a lead becomes a customer, the
+  // customer gets a quote, the quote becomes an invoice, the invoice becomes a
+  // sales order, and the order gets paid. Order History and Delivery are
+  // reference, not steps, so they sit after it.
+  // Product & Artwork is gone: the product detail is now captured on the
+  // quotation itself (category, style, colour, size, qty), which is where
+  // Printshop keeps it, so a second place to type it only invited disagreement.
+  const TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['order', 'Sales Order'], ['payment', 'Payment'], ['orderhistory', 'Order History'], ['shipping', 'Delivery']]
   // Readable columns: panel ki chaudai ke hisaab se (chhote panel me 1-2, wide me 3). Cramped nahi.
   const grid = wide
     ? 'grid gap-3 grid-cols-2 lg:grid-cols-3'
@@ -1491,6 +1519,17 @@ export default function LeadPanel({ conv, onClose }) {
             sameAs={sameBilling} onSame={setSameBilling}
             onChange={(v) => setVal('billing_address', v)}
             onValidate={() => saveOne('billing_address', sameBilling ? vals.shipping_address : vals.billing_address)} /></div>
+
+          {/* Everything above is what the chat told us and the agent confirmed.
+              Below is Printshop's own New Customer form, opened with those
+              values — saving it is what turns this lead into a customer. */}
+          <div className="mt-4 border-t border-slate-200 pt-4">
+            <div className="mb-3 rounded-lg bg-slate-50 p-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              Create in Printshop
+            </div>
+            <PrintshopCustomerTab conversationId={cid} lead={psLead} notify={toast}
+              onGoToQuote={() => setTab('quote')} />
+          </div>
         </div>)}
 
         {tab === 'orderhistory' && (<div className="space-y-3">
@@ -1534,39 +1573,31 @@ export default function LeadPanel({ conv, onClose }) {
           {!ohBusy && !ohSummary && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-8 text-center text-[12px] text-slate-400">No summary yet — click "Generate" above.</div>}
         </div>)}
 
-        {tab === 'product' && (<div className="space-y-3">
-          <div className={grid}>{renderFields(PROD_FIELDS)}</div>
-          <div id="fld-size_breakdown" className="scroll-mt-4"><SizeBreakdown rows={vals.size_breakdown} total={vals.total_quantity} filled={filled.size_breakdown} state={fs.size_breakdown} auditInfo={audit['size_breakdown']}
-            onChange={(v) => setVal('size_breakdown', v)} onValidate={validate('size_breakdown')} /></div>
-          <div id="fld-print_locations" className="scroll-mt-4"><PrintLocations value={vals.print_locations} filled={filled.print_locations} state={fs.print_locations} auditInfo={audit['print_locations']}
-            onChange={(v) => setVal('print_locations', v)} onValidate={validate('print_locations')} /></div>
-          <div className={grid}><Field k="special_instructions" label="Special Instructions" type="textarea" val={vals.special_instructions} filled={filled.special_instructions} state={fs.special_instructions} onChange={(v) => setVal('special_instructions', v)} onValidate={validate('special_instructions')} locked={!canValidate('product')} auditInfo={audit['special_instructions']} /></div>
-          <div className="rounded-lg bg-slate-50 p-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Artwork</div>
-          <div className={grid}>{renderFields(ART_FIELDS)}</div>
-          <p className="text-[10px] text-slate-400">Artwork files come from the chat (shown in the Files tab). "Received" is set automatically; the agent sets Quality/Approve.</p>
-        </div>)}
-
         {tab === 'shipping' && (<div className="space-y-3">
           <p className="rounded-lg bg-slate-50 p-2 text-[10px] text-slate-400">The shipping address is now in the "Customer" tab. This section is delivery/logistics only.</p>
           <div className={grid}>{renderFields(SHIP_FIELDS)}</div>
         </div>)}
 
-        {tab === 'quote' && (<div className="space-y-3">
-          <DocBar label="Quotation" number={vals.quote_number} busy={genBusy === 'quotation'} msg={genBusy === '' && genMsg.startsWith('Quotation') ? genMsg : ''} onGenerate={() => generateDoc('quotation')} onPreview={() => openPreview('quotation')} />
-          <div id="fld-line_items" className="scroll-mt-4"><QuoteItems items={vals.line_items} filled={filled.line_items} state={fs.line_items} auditInfo={audit['line_items']}
-            onChange={(v) => setVal('line_items', v)} onValidate={validate('line_items')} /></div>
-          <div className={grid}><Field k="quote_notes" label="Notes (to customer)" type="textarea" val={vals.quote_notes} filled={filled.quote_notes} state={fs.quote_notes} onChange={(v) => setVal('quote_notes', v)} onValidate={validate('quote_notes')} locked={!canValidate('quote')} auditInfo={audit['quote_notes']} /></div>
-          <div className={grid}>{renderFields(QUOTE_FIELDS)}</div>
-        </div>)}
+        {/* The quotation IS Printshop's — its form, its numbering, its record.
+            The panel's own quote capture is gone from this tab: two forms for
+            one quotation is how the numbers came to disagree (the CRM was
+            minting QT-2026-NNNN while Printshop's book runs Q-2026-NNNN). What
+            the chat and the AI captured still arrives here, as the values this
+            form opens with. */}
+        {tab === 'quote' && (
+          <PrintshopQuoteTab conversationId={cid} lead={psLead} notify={toast}
+            onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
+        )}
 
-        {tab === 'invoice' && (<div className="space-y-3">
-          <DocBar label="Invoice" number={vals.invoice_number} busy={genBusy === 'invoice'} msg={genBusy === '' && genMsg.startsWith('Invoice') ? genMsg : ''} onGenerate={() => generateDoc('invoice')} onPreview={() => openPreview('invoice')} />
-          <div id="fld-invoice_lines" className="scroll-mt-4"><InvoiceLines items={vals.invoice_lines} filled={filled.invoice_lines} state={fs.invoice_lines} auditInfo={audit['invoice_lines']}
-            onChange={(v) => setVal('invoice_lines', v)} onValidate={validate('invoice_lines')} /></div>
-          <div className={grid}>{renderFields(INVOICE_FIELDS)}</div>
-          <div className={grid}><Field k="invoice_notes" label="Invoice Notes" type="textarea" val={vals.invoice_notes} filled={filled.invoice_notes} state={fs.invoice_notes} onChange={(v) => setVal('invoice_notes', v)} onValidate={validate('invoice_notes')} locked={!canValidate('invoice')} auditInfo={audit['invoice_notes']} /></div>
-          <p className="text-[10px] text-slate-400">Capture billing before the Sales Order is created. Each field saves with the lead as soon as you validate it.</p>
-        </div>)}
+        {/* The invoice IS Printshop's, for the same reason the quotation is: one
+            form, one numbering, one record. It opens from a quotation with
+            everything already filled in, and Printshop keeps at most one invoice
+            per quotation — so pressing Convert twice corrects the draft rather
+            than raising a second bill. */}
+        {tab === 'invoice' && (
+          <PrintshopInvoiceTab conversationId={cid} lead={psLead} notify={toast}
+            onGoToCustomer={() => setTab('customer')} onGoToQuote={() => setTab('quote')} />
+        )}
 
         {/*
           Payment is one thing here: raise a link and send it. The manual entry

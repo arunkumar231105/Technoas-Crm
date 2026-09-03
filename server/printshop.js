@@ -1,0 +1,282 @@
+// ============================================================
+// Printshop bridge — the CRM's side of it.
+//
+// The agent never leaves the chat: the lead panel shows Printshop's own Customer
+// and Quotation forms, and this module posts what they filled in to Printshop.
+//
+// Nothing here re-implements a Printshop rule. Numbering (Q-YYYY-NNNN), totals,
+// revisions, duplicate-name checks and the pipeline events all happen inside
+// Printshop's own services, reached through its /api/crm service routes. That is
+// the whole point: one implementation, and the CRM cannot drift from it.
+//
+// What the CRM keeps is only a pointer — which Printshop customer and which
+// Printshop quotation this conversation produced — in app.leads.extra.
+// ============================================================
+import { Router } from 'express'
+import { query as dbQuery, findById } from './db.js'
+import { getLeadBundle, resolveIds, findLead, ensureLead, publicSource } from './lead-panel.js'
+
+const API = (process.env.DECOINKS_API_URL || '').replace(/\/+$/, '')
+const SECRET = process.env.DECOINKS_SERVICE_SECRET || ''
+
+// One call to Printshop. Its errors come back with their own words, so an agent
+// reads "That customer is already on file", not "Request failed".
+async function printshop(path, { method = 'GET', body } = {}) {
+  if (!API || !SECRET) {
+    const e = new Error('Printshop is not connected. An admin must set DECOINKS_API_URL and DECOINKS_SERVICE_SECRET.')
+    e.status = 503; throw e
+  }
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Decoinks-SSO-Secret': SECRET },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const parsed = await res.json().catch(() => null)
+  if (!res.ok) {
+    // Printshop answers a rejected payload with the field and the reason. Keep
+    // both: "Validation failed" alone leaves the agent hunting the form.
+    const detail = Array.isArray(parsed?.details)
+      ? parsed.details.map((d) => `${d.field}: ${d.message}`).join(' · ')
+      : ''
+    const base = parsed?.error || parsed?.message || `Printshop said ${res.status}`
+    const e = new Error(detail ? `${base} — ${detail}` : base)
+    e.status = res.status; throw e
+  }
+  return parsed?.data ?? parsed
+}
+
+// ---- The pointer this conversation keeps to Printshop -------------------------
+async function readLink(conversationId) {
+  const co = await resolveIds(conversationId)
+  if (!co) return { lead_number: null, customer_id: null, quotation_id: null, quote_number: null, invoice_id: null, invoice_number: null }
+  const lead = await findLead(co)
+  const x = lead?.extra || {}
+  return {
+    // The CRM's own lead number — what the quote form shows as "Reference Lead
+    // ID", so the quotation and the conversation can be tied back together.
+    lead_number: lead?.lead_no || null,
+    customer_id: x.printshop_customer_id || null,
+    quotation_id: x.printshop_quotation_id || null,
+    quote_number: x.printshop_quote_number || null,
+    invoice_id: x.printshop_invoice_id || null,
+    invoice_number: x.printshop_invoice_number || null,
+  }
+}
+
+async function writeLink(conversationId, patch) {
+  const co = await resolveIds(conversationId)
+  if (!co) { const e = new Error('Conversation not found'); e.status = 404; throw e }
+  const lead = await ensureLead(co)
+  await dbQuery(
+    `UPDATE app.leads SET extra = COALESCE(extra,'{}'::jsonb) || $2::jsonb, updated_at = now()
+      WHERE lead_id = $1`, [lead.lead_id, JSON.stringify(patch)])
+}
+
+// ---- CRM lead -> the Printshop quote form's own field names -------------------
+// Only values. The form itself is Printshop's, ported unchanged, so it builds the
+// items payload exactly as the Printshop screen does — this just fills the boxes.
+const str = (v) => (v == null || v === '') ? '' : String(v)
+const asText = (a) => {
+  if (!a) return ''
+  if (typeof a === 'string') return a
+  return [a.street || a.address || a.line1, a.line2, a.city, a.state, a.zip || a.postcode, a.country]
+    .filter(Boolean).join(', ')
+}
+const ORDER_TYPE_OF_PRODUCT = {
+  'DTF Transfer': 'dtf', 'Gang Sheet': 'gangsheet',
+  'T-Shirt': 'apparel', 'Hoodie': 'apparel', 'Polo': 'apparel', 'Sweatshirt': 'apparel',
+}
+
+function prefillFromBundle(bundle, conv) {
+  const c = bundle.customer || {}, l = bundle.lead || {}, s = bundle.shipping || {}
+  const p = bundle.product || {}, q = bundle.quote || {}
+  const rows = Array.isArray(q.line_items) ? q.line_items : []
+  const orderType = rows.find((r) => r.quote_type)?.quote_type
+    || ORDER_TYPE_OF_PRODUCT[p.product_type] || 'apparel'
+
+  return {
+    // Header
+    entry_date: str(q.quote_date),
+    valid_until: str(q.valid_until),
+    order_type: orderType,
+    // Printshop's own source wording, not the CRM's channel name: the same
+    // mapping Submit/Complete already uses, so a lead does not arrive as
+    // "Facebook" here and "Facebook Messenger" there.
+    customer_source: str(l.lead_source || c.customer_source || publicSource(conv?.channel)),
+    // Customer information
+    customer_name: bundle.customerName || [c.first_name, c.last_name].filter(Boolean).join(' ') || str(conv?.name),
+    company_name: str(c.business_name),
+    billing_email: str(c.email),
+    contact_number: str(c.company_phone || c.mobile_number || c.phone),
+    whatsapp: str(c.whatsapp),
+    wechat: str(c.wechat),
+    customer_category: str(c.segment),
+    shipping_country: str(s.shipping_country),
+    shipping_state: str(s.shipping_state),
+    shipping_city: str(s.shipping_city),
+    zip_code: str(s.shipping_postcode),
+    // Addresses
+    billing_address: asText(c.billing_address),
+    shipping_address: asText(c.shipping_address),
+    // Terms and notes
+    due_date: str(s.required_delivery_date),
+    internal_notes: str(l.internal_notes),
+    customer_notes: str(q.quote_notes),
+    customer_requirement_summary: str(l.customer_requirement_summary),
+    quote_estimate: q.grand_total ?? l.estimated_value ?? '',
+    estimated_shipping: q.shipping_charges ?? s.estimated_shipping_cost ?? 0,
+    rush_services: q.quote_rush_services ?? 0,
+    discount: q.discount ?? 0,
+    // Rows the panel already captured, in the Printshop form's own row shapes
+    rows: rows.map((r) => ({
+      quote_type: r.quote_type || orderType,
+      // apparel
+      category: str(r.category), description: str(r.item_name || r.description),
+      variant: str(r.color), sizes: str(r.size),
+      brand: str(r.brand_style), styleCode: str(r.style_code), sku: str(r.sku),
+      // dtf
+      artworkNo: str(r.artwork_no), width: str(r.width), height: str(r.height),
+      // gangsheet
+      size: str(r.sheet_size), noArtworks: Number(r.artwork_count || 0),
+      // shared
+      qty: Number(r.qty ?? r.quantity ?? 1),
+      quotedCost: Number(r.unit_price || 0),
+    })),
+  }
+}
+
+// ============================================================
+export function printshopRoutes({ authRequired }) {
+  const router = Router()
+  const wrap = (fn) => (req, res) => fn(req, res).catch((e) =>
+    res.status(e.status || 500).json({ error: e.message }))
+
+  router.use(authRequired)
+
+  /** Is the bridge usable at all? The panel greys its buttons out if not. */
+  router.get('/health', wrap(async (_req, res) => {
+    res.json({ configured: Boolean(API && SECRET) })
+  }))
+
+  /* ── Customers ─────────────────────────────────────────────────────────── */
+
+  router.get('/customers', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/customers?search=${encodeURIComponent(req.query.search || '')}`) })
+  }))
+
+  router.get('/customers/:id', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/customers/${encodeURIComponent(req.params.id)}`) })
+  }))
+
+  /**
+   * The lead becomes a customer.
+   *
+   * Printshop mints the customer number and refuses a duplicate name; the CRM
+   * only remembers which customer this conversation turned into, so the quote
+   * screen can auto-fill from it the way the Printshop screen does.
+   */
+  router.post('/customers/:cid', wrap(async (req, res) => {
+    const customer = await printshop('/api/crm/customers', {
+      method: 'POST',
+      body: { ...req.body, agent_email: req.user?.email || '' },
+    })
+    await writeLink(req.params.cid, { printshop_customer_id: customer.id })
+    res.status(201).json({ data: customer })
+  }))
+
+  /* ── Quotations ────────────────────────────────────────────────────────── */
+
+  /**
+   * Everything the quote screen needs to open: what this conversation is already
+   * linked to, the Printshop customer record (which is what auto-fills the form,
+   * exactly as picking a customer does in Printshop), and the CRM's own captured
+   * values as the fallback for a lead that is not a customer yet.
+   */
+  router.get('/lead/:cid', wrap(async (req, res) => {
+    const link = await readLink(req.params.cid)
+    const bundle = await getLeadBundle(req.params.cid)
+    const conv = findById('conversations', req.params.cid)
+    let customer = null
+    let quotations = []
+    let invoices = []
+    if (link.customer_id) {
+      // One customer places more than one order, so the panel lists what they
+      // already have rather than assuming a conversation holds a single quote.
+      const cid = encodeURIComponent(link.customer_id)
+      ;[customer, quotations, invoices] = await Promise.all([
+        printshop(`/api/crm/customers/${cid}`).catch(() => null),
+        printshop(`/api/crm/quotations?customer_id=${cid}`).catch(() => []),
+        printshop(`/api/crm/invoices?customer_id=${cid}`).catch(() => []),
+      ])
+    }
+    res.json({
+      link,
+      customer,
+      quotations,
+      invoices,
+      prefill: prefillFromBundle(bundle, conv),
+      agent: { name: req.user?.name || '', email: req.user?.email || '' },
+    })
+  }))
+
+  router.post('/quotations/:cid', wrap(async (req, res) => {
+    const link = await readLink(req.params.cid)
+    const quote = await printshop('/api/crm/quotations', {
+      method: 'POST',
+      body: {
+        ...req.body,
+        customer_id: req.body.customer_id || link.customer_id || undefined,
+        agent_email: req.user?.email || '',
+      },
+    })
+    await writeLink(req.params.cid, {
+      printshop_quotation_id: quote.id,
+      printshop_quote_number: quote.quote_number,
+    })
+    res.status(201).json({ data: quote })
+  }))
+
+  router.get('/quotations/:id', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/quotations/${encodeURIComponent(req.params.id)}`) })
+  }))
+
+  /** Sent, once it has actually gone into the customer's chat. */
+  router.patch('/quotations/:id/status', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/quotations/${encodeURIComponent(req.params.id)}/status`, {
+      method: 'PATCH',
+      body: { status: req.body.status, agent_email: req.user?.email || '' },
+    }) })
+  }))
+
+  /* ── Invoices ──────────────────────────────────────────────────────────── */
+
+  /**
+   * The quotation becomes an invoice. Printshop keeps one invoice per quote, so
+   * pressing this twice corrects the draft rather than raising a second invoice
+   * — and refuses outright once money has been taken against it.
+   */
+  router.post('/invoices/:cid', wrap(async (req, res) => {
+    const invoice = await printshop('/api/crm/invoices', {
+      method: 'POST',
+      body: { ...req.body, agent_email: req.user?.email || '' },
+    })
+    await writeLink(req.params.cid, {
+      printshop_invoice_id: invoice.id,
+      printshop_invoice_number: invoice.invoice_number,
+    })
+    res.status(201).json({ data: invoice })
+  }))
+
+  router.get('/invoices/:id', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/invoices/${encodeURIComponent(req.params.id)}`) })
+  }))
+
+  router.patch('/invoices/:id/status', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/invoices/${encodeURIComponent(req.params.id)}/status`, {
+      method: 'PATCH',
+      body: { status: req.body.status, agent_email: req.user?.email || '' },
+    }) })
+  }))
+
+  return router
+}

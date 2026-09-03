@@ -15,6 +15,7 @@ import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile,
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
 import { listStyles, getStyle } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
+import { printshopRoutes } from './printshop.js'
 import { cwEnabled, cwShadowMode, cwSendEnabled, cwStoreShadow, cwSendMessage, cwSendToPsid, cwSendFileToPsid, cwConvForPsid, cwShadowStats, cwReconcile, startChatwootReconcile, cwInstagramConversations, cwContactAvatars } from './chatwoot.js'
 import { tmConfigured, tmBaseUrl, tmHealth, tmStats, tmListTasks, tmCreateTask, tmUsers, tmTask, tmTransition, tmComment, tmRemind, tmNotifications } from './taskmgmt.js'
 import { startDecoinksEventBridge } from './decoinks-events.js'
@@ -2644,6 +2645,11 @@ app.get('/api/catalog/styles/:id', authRequired, async (req, res) => {
   try { res.json(await getStyle(req.params.id)) }
   catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
+
+// ---- Printshop bridge — the lead panel's Customer and Quotation forms post here.
+// Kept in its own module on purpose: routes written inline in this file have been
+// lost once already to a whole-file rewrite, and the agent's Submit must not be.
+app.use('/api/printshop', printshopRoutes({ authRequired }))
 
 // ---- Quotation / Invoice / Sales Order generate (numbers Decoinks ke shared counter se) ----
 const DOC_SECTION = { quotation: 'quote', invoice: 'invoice', order: 'order' }

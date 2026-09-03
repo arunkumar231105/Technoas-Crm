@@ -31,7 +31,9 @@ function blanktexPool() {
 
 // Panel ko hamesha ek hi simple shape milti hai, chahe source blanktex ho ya view ka JSON.
 const normColor = (c) => ({ id: c.style_color_id, name: c.display_name || c.color_name, hex: c.hex_color || null })
-const normSize = (s) => ({ id: s.style_size_id, name: s.size_name || s.size_code })
+// garment_weight_g comes along so the quote form can show the same per-line
+// weight Printshop shows — it reads the identical blanktex.style_size_specs row.
+const normSize = (s) => ({ id: s.style_size_id, name: s.size_name || s.size_code, weight_g: s.garment_weight_g ?? null })
 
 export async function listStyles({ search = '', limit = 50 } = {}) {
   const conds = ['deleted_at IS NULL', 'is_active']
@@ -61,9 +63,11 @@ export async function getStyle(id) {
         p.query(`SELECT style_color_id, color_name, display_name, hex_color
                    FROM blanktex.style_colors WHERE style_id = $1 AND NOT discontinued
                   ORDER BY sort_order, display_name`, [id]),
-        p.query(`SELECT style_size_id, size_code, size_name
-                   FROM blanktex.style_sizes WHERE style_id = $1 AND NOT discontinued
-                  ORDER BY display_order, size_name`, [id]),
+        p.query(`SELECT z.style_size_id, z.size_code, z.size_name, sp.garment_weight_g
+                   FROM blanktex.style_sizes z
+                   LEFT JOIN blanktex.style_size_specs sp ON sp.style_size_id = z.style_size_id
+                  WHERE z.style_id = $1 AND NOT z.discontinued
+                  ORDER BY z.display_order, z.size_name`, [id]),
         p.query(`SELECT sku_code, style_color_id, style_size_id
                    FROM blanktex.style_color_sizes WHERE style_id = $1 AND NOT discontinued
                   ORDER BY sku_code`, [id]),

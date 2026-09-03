@@ -225,7 +225,7 @@ export async function resolveIds(conversationId) {
 // conversation_id (UUID FK), conversation_primary_id, AUR legacy_id (fb:/ig:… string).
 // ensureLeadForConversation (index.js) legacy_id se lead banata hai (conversation_id NULL rehta),
 // isliye sirf conversation_id pe match karne se woh lead nahi milta tha -> duplicate ban jaata tha.
-async function findLead(co) {
+export async function findLead(co) {
   const r = await dbQuery(
     `SELECT * FROM app.leads
       WHERE conversation_id = $1
@@ -235,7 +235,7 @@ async function findLead(co) {
   return r.rows[0] || null
 }
 
-async function ensureLead(co) {
+export async function ensureLead(co) {
   const found = await findLead(co)
   if (found) {
     // Purani row me jo identity/customer link missing hai use bhar do, taake aage har
@@ -882,7 +882,7 @@ export const stableUuidFromText = (text) => {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`
 }
 
-const publicSource = (channel) => ({
+export const publicSource = (channel) => ({
   Facebook: 'Facebook Messenger',
   Instagram: 'Instagram',
   WhatsApp: 'WhatsApp',
@@ -933,6 +933,10 @@ export async function completeLead(conversationId) {
   const product = bundle.product || {}
   const shipping = bundle.shipping || {}
   const conv = findById('conversations', conversationId)
+  // The customer the agent created from the panel's Printshop form, if they
+  // have. Without this, Submit/Complete would not recognise it and would insert
+  // a second customer for the same conversation under its own derived id.
+  const linkedCustomerId = (await findLead(co))?.extra?.printshop_customer_id || null
   const legacyId = co.legacy_id || String(conversationId)
   const leadId = stableUuidFromText(`crm:${legacyId}`)
   const productId = stableUuidFromText(`crm-product:${legacyId}`)
@@ -1010,11 +1014,13 @@ export async function completeLead(conversationId) {
          JOIN synced_lead sl ON true
         WHERE c.deleted_at IS NULL
           AND (
-            c.lead_id = sl.id
+            ($63::text IS NOT NULL AND c.id = $63::uuid)
+            OR c.lead_id = sl.id
             OR c.id = (SELECT customer_id FROM public.leads WHERE id = sl.id)
             OR ($51::text IS NOT NULL AND lower(c.email) = lower($51::text))
           )
-        ORDER BY (c.lead_id = sl.id) DESC, c.created_at
+        ORDER BY ($63::text IS NOT NULL AND c.id = $63::uuid) DESC,
+                 (c.lead_id = sl.id) DESC, c.created_at
         LIMIT 1
      ), updated_customer AS (
        UPDATE public.customers c SET
@@ -1143,7 +1149,7 @@ export async function completeLead(conversationId) {
       customer.mobile_number || customer.phone || null, customer.whatsapp || null,
       customer.preferred_language || null, customer.segment || null,
       customer.loyalty_tier || null, customerStatus, customer.customer_notes || null,
-      shippingAddress, billingAddress,
+      shippingAddress, billingAddress, linkedCustomerId,
     ]))
     if (!rows[0]) throw new Error('Customer sync produced no linked record')
     await client.query(
