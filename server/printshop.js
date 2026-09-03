@@ -107,10 +107,12 @@ async function readLink(conversationId) {
 async function writeLink(conversationId, patch) {
   const co = await resolveIds(conversationId)
   if (!co) { const e = new Error('Conversation not found'); e.status = 404; throw e }
-  const lead = await ensureLead(co)
+  // ensureLead returns the lead_id itself, not a row — using .lead_id on it wrote
+  // WHERE lead_id = undefined and silently persisted nothing.
+  const leadId = await ensureLead(co)
   await dbQuery(
     `UPDATE app.leads SET extra = COALESCE(extra,'{}'::jsonb) || $2::jsonb, updated_at = now()
-      WHERE lead_id = $1`, [lead.lead_id, JSON.stringify(patch)])
+      WHERE lead_id = $1`, [leadId, JSON.stringify(patch)])
 }
 
 // ---- CRM lead -> the Printshop quote form's own field names -------------------
