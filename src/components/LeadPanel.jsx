@@ -1153,7 +1153,7 @@ export default function LeadPanel({ conv, onClose }) {
   useEffect(() => {
     if (!cid) return
     let cancelled = false
-    setVals({}); setFilled({}); setFs({}); setErr(''); setCompleted(false); setScore(null); setSameBilling(false); setTab('pending'); setAi(null); setAudit({})
+    setVals({}); setFilled({}); setFs({}); setErr(''); setCompleted(false); setScore(null); setTab('pending'); setAi(null); setAudit({})
     api.get(`/api/leads/panel/${encodeURIComponent(cid)}`)
       .then((b) => {
         if (cancelled) return
