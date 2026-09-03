@@ -1086,10 +1086,6 @@ export default function LeadPanel({ conv, onClose }) {
   // Customer and Quote tabs agree — saving the customer on one is immediately
   // what the other auto-fills from.
   const psLead = usePrintshopLead(cid)
-  // The quotation form is a page, not a column — opening its tab in the narrow
-  // panel would show a squeezed table. Expanding is still the agent's to undo;
-  // this only runs when the tab changes.
-  useEffect(() => { if (tab === 'customer' || tab === 'quote' || tab === 'invoice') setWide(true) }, [tab])
   // load any previously generated order-history summary for this conversation (per-browser)
   useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt('') }, [cid])
   const generateOrderHistory = async () => {

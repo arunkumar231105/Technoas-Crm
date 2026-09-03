@@ -14,7 +14,7 @@
 // ============================================================
 import { Router } from 'express'
 import { query as dbQuery, findById } from './db.js'
-import { getLeadBundle, resolveIds, findLead, ensureLead, publicSource } from './lead-panel.js'
+import { getLeadBundle, resolveIds, findLead, ensureLead, publicSource, stableUuidFromText } from './lead-panel.js'
 
 const API = (process.env.DECOINKS_API_URL || '').replace(/\/+$/, '')
 const SECRET = process.env.DECOINKS_SERVICE_SECRET || ''
@@ -46,16 +46,57 @@ async function printshop(path, { method = 'GET', body } = {}) {
 }
 
 // ---- The pointer this conversation keeps to Printshop -------------------------
+/**
+ * The Printshop customer this conversation belongs to, even when nobody pressed
+ * the panel's own Save.
+ *
+ * Submit/Complete has been creating Printshop customers all along, under ids it
+ * derives from the conversation the same way every time. A customer made that
+ * way (every CUST-CRM- number) was never written into the CRM's own pointer, so
+ * the quote and invoice tabs saw "not a customer yet" beside a customer that was
+ * plainly on file. This finds it — the customer that conversation's Printshop
+ * lead is linked to, or failing that the customer at the deterministic id
+ * Submit/Complete would have used — and pins it so it is found instantly next
+ * time. Same database, read directly; no guessing by name.
+ */
+async function resolveCustomerId(conversationId, co, existing) {
+  if (existing) return existing
+  const legacyId = co.legacy_id || String(conversationId)
+  const leadKeyId = stableUuidFromText(`crm:${legacyId}`)
+  const custDetId = stableUuidFromText(`crm-customer:${co.customer_id || legacyId}`)
+  // What Submit/Complete actually linked on the Printshop lead — right even when
+  // it adopted an existing customer instead of inserting the derived one.
+  let id = null
+  try {
+    const r = await dbQuery(
+      `SELECT customer_id FROM public.leads WHERE id = $1 AND customer_id IS NOT NULL`, [leadKeyId])
+    id = r.rows[0]?.customer_id || null
+  } catch { /* fall through */ }
+  // The derived customer itself, for a lead row that never got the back-link.
+  if (!id) {
+    try {
+      const r = await dbQuery(
+        `SELECT id FROM public.customers WHERE id = $1 AND deleted_at IS NULL`, [custDetId])
+      id = r.rows[0]?.id || null
+    } catch { /* fall through */ }
+  }
+  if (id) { await writeLink(conversationId, { printshop_customer_id: id }).catch(() => {}) }
+  return id
+}
+
 async function readLink(conversationId) {
   const co = await resolveIds(conversationId)
   if (!co) return { lead_number: null, customer_id: null, quotation_id: null, quote_number: null, invoice_id: null, invoice_number: null }
   const lead = await findLead(co)
   const x = lead?.extra || {}
+  // A customer the agent created here writes the pointer; one that Submit/Complete
+  // created earlier did not, so look it up when the pointer is missing.
+  const customerId = await resolveCustomerId(conversationId, co, x.printshop_customer_id || null)
   return {
     // The CRM's own lead number — what the quote form shows as "Reference Lead
     // ID", so the quotation and the conversation can be tied back together.
     lead_number: lead?.lead_no || null,
-    customer_id: x.printshop_customer_id || null,
+    customer_id: customerId,
     quotation_id: x.printshop_quotation_id || null,
     quote_number: x.printshop_quote_number || null,
     invoice_id: x.printshop_invoice_id || null,
