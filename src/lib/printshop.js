@@ -14,6 +14,14 @@ export const printshop = {
   /** What this conversation is linked to, plus the values to open the form with. */
   lead: (conversationId) => api.get(`/api/printshop/lead/${enc(conversationId)}`),
 
+  /**
+   * The prefill again, this time counting what the panel is holding unsaved —
+   * what "Extract" just read out of the chat. The mapping stays on the server.
+   */
+  prefill: (conversationId, overlay) =>
+    api.post(`/api/printshop/lead/${enc(conversationId)}/prefill`, { overlay })
+      .then((r) => r.prefill),
+
   customers: {
     search: (q) => api.get(`/api/printshop/customers?search=${enc(q || '')}`).then((r) => r.data || []),
     get: (id) => api.get(`/api/printshop/customers/${enc(id)}`).then((r) => r.data),

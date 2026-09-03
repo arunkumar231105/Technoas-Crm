@@ -87,9 +87,21 @@ const ORDER_TYPE_OF_PRODUCT = {
   'T-Shirt': 'apparel', 'Hoodie': 'apparel', 'Polo': 'apparel', 'Sweatshirt': 'apparel',
 }
 
-function prefillFromBundle(bundle, conv) {
-  const c = bundle.customer || {}, l = bundle.lead || {}, s = bundle.shipping || {}
-  const p = bundle.product || {}, q = bundle.quote || {}
+/**
+ * @param overlay values the panel is holding but has not saved — what the AI
+ *   pulled out of the chat, above all. The Customer tab no longer has a second
+ *   set of CRM boxes to review them in, so they have to reach the Printshop form
+ *   itself; flattening them over the bundle here keeps this mapping the only one.
+ */
+function prefillFromBundle(bundle, conv, overlay = {}) {
+  // One flat source, in the same precedence the panel itself uses (see
+  // `flatten` in LeadPanel), with anything unsaved winning.
+  const flat = {
+    ...(bundle.lead || {}), ...(bundle.customer || {}), ...(bundle.product || {}),
+    ...(bundle.shipping || {}), ...(bundle.quote || {}),
+    ...Object.fromEntries(Object.entries(overlay || {}).filter(([, v]) => v !== '' && v != null)),
+  }
+  const c = flat, l = flat, s = flat, p = flat, q = flat
   const rows = Array.isArray(q.line_items) ? q.line_items : []
   const orderType = rows.find((r) => r.quote_type)?.quote_type
     || ORDER_TYPE_OF_PRODUCT[p.product_type] || 'apparel'
@@ -217,6 +229,17 @@ export function printshopRoutes({ authRequired }) {
       prefill: prefillFromBundle(bundle, conv),
       agent: { name: req.user?.name || '', email: req.user?.email || '' },
     })
+  }))
+
+  /**
+   * The same prefill, recomputed with what the panel is holding unsaved — used
+   * after "Extract", so what the AI just read out of the chat lands in the
+   * Printshop form rather than nowhere.
+   */
+  router.post('/lead/:cid/prefill', wrap(async (req, res) => {
+    const bundle = await getLeadBundle(req.params.cid)
+    const conv = findById('conversations', req.params.cid)
+    res.json({ prefill: prefillFromBundle(bundle, conv, req.body?.overlay || {}) })
   }))
 
   router.post('/quotations/:cid', wrap(async (req, res) => {

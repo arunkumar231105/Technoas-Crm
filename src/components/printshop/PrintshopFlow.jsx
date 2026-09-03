@@ -66,7 +66,23 @@ export function usePrintshopLead(conversationId) {
 
   useEffect(() => { load() }, [load])
 
-  return { ...state, invoiceFromQuote, setInvoiceFromQuote, reload: load }
+  /**
+   * Re-open the forms with what the panel is holding unsaved — the values the AI
+   * just pulled out of the chat. Bumping the version remounts them, which is
+   * exactly what "re-fill from the chat" should do; it is therefore called
+   * deliberately (on first open, and after Extract) and never on every keystroke.
+   */
+  const [prefillVersion, setPrefillVersion] = useState(0)
+  const refreshPrefill = useCallback(async (overlay) => {
+    if (!conversationId) return
+    try {
+      const prefill = await printshop.prefill(conversationId, overlay || {})
+      setState((s) => ({ ...s, prefill }))
+      setPrefillVersion((v) => v + 1)
+    } catch { /* keep the prefill we already have */ }
+  }, [conversationId])
+
+  return { ...state, invoiceFromQuote, setInvoiceFromQuote, reload: load, refreshPrefill, prefillVersion }
 }
 
 /* ── Shared pieces ────────────────────────────────────────────────────────── */
@@ -198,6 +214,7 @@ export function PrintshopCustomerTab({ conversationId, lead, onGoToQuote, notify
       )}
 
       <PrintshopCustomerForm
+        key={`customer-${lead.prefillVersion}`}
         conversationId={conversationId}
         prefill={lead.prefill}
         existingCustomer={lead.customer}
@@ -305,7 +322,7 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
         <PrintshopQuoteForm
           // A fresh form per attempt: starting a second quotation must not
           // inherit the first one's rows.
-          key={`quote-${lead.quotations.length}`}
+          key={`quote-${lead.quotations.length}-${lead.prefillVersion}`}
           conversationId={conversationId}
           leadNumber={lead.link?.lead_number || ''}
           agentName={lead.agent?.name || ''}
