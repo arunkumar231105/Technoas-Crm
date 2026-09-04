@@ -86,7 +86,7 @@ async function resolveCustomerId(conversationId, co, existing) {
 
 async function readLink(conversationId) {
   const co = await resolveIds(conversationId)
-  if (!co) return { lead_number: null, customer_id: null, quotation_id: null, quote_number: null, invoice_id: null, invoice_number: null }
+  if (!co) return { lead_number: null, customer_id: null, quotation_id: null, quote_number: null, invoice_id: null, invoice_number: null, order_id: null, order_number: null }
   const lead = await findLead(co)
   const x = lead?.extra || {}
   // A customer the agent created here writes the pointer; one that Submit/Complete
@@ -101,6 +101,8 @@ async function readLink(conversationId) {
     quote_number: x.printshop_quote_number || null,
     invoice_id: x.printshop_invoice_id || null,
     invoice_number: x.printshop_invoice_number || null,
+    order_id: x.printshop_order_id || null,
+    order_number: x.printshop_order_number || null,
   }
 }
 
@@ -257,6 +259,7 @@ export function printshopRoutes({ authRequired }) {
     let customer = null
     let quotations = []
     let invoices = []
+    let orders = []
     if (link.customer_id) {
       // The lists are the same database, so read them directly rather than
       // sending the CRM out over the public URL and back for each one — that was
@@ -264,7 +267,7 @@ export function printshopRoutes({ authRequired }) {
       // record (addresses + contacts, a heavy join) still goes through the
       // service route, and it runs alongside them.
       const id = link.customer_id
-      ;[customer, quotations, invoices] = await Promise.all([
+      ;[customer, quotations, invoices, orders] = await Promise.all([
         printshop(`/api/crm/customers/${encodeURIComponent(id)}`).catch(() => null),
         dbQuery(
           `SELECT q.id, q.quote_number, q.status, q.order_type, q.total, q.currency,
@@ -281,6 +284,12 @@ export function printshopRoutes({ authRequired }) {
              FROM public.invoices i LEFT JOIN public.quotations q ON q.id = i.quote_id
             WHERE COALESCE(i.customer_id, q.customer_id) = $1 AND i.deleted_at IS NULL
             ORDER BY i.created_at DESC LIMIT 50`, [id]).then((r) => r.rows).catch(() => []),
+        dbQuery(
+          `SELECT o.id, o.order_number, o.order_type, o.status, o.total, o.created_at,
+                  o.deadline, o.invoice_id, i.invoice_number
+             FROM public.orders o LEFT JOIN public.invoices i ON i.id = o.invoice_id
+            WHERE o.customer_id = $1 AND o.deleted_at IS NULL
+            ORDER BY o.created_at DESC LIMIT 50`, [id]).then((r) => r.rows).catch(() => []),
       ])
     }
     res.json({
@@ -288,6 +297,7 @@ export function printshopRoutes({ authRequired }) {
       customer,
       quotations,
       invoices,
+      orders,
       prefill: prefillFromBundle(bundle, conv),
       agent: { name: req.user?.name || '', email: req.user?.email || '' },
     })
@@ -375,6 +385,56 @@ export function printshopRoutes({ authRequired }) {
     res.json({ data: await printshop(`/api/crm/invoices/${encodeURIComponent(req.params.id)}/payment-link`, {
       method: 'POST',
       body: { agent_email: req.user?.email || '' },
+    }) })
+  }))
+
+  /* ── Sales orders ──────────────────────────────────────────────────────── */
+
+  /** Convert an invoice to a sales order; remember which order this became. */
+  router.post('/orders/:cid/from-invoice/:invoiceId', wrap(async (req, res) => {
+    const order = await printshop(`/api/crm/orders/from-invoice/${encodeURIComponent(req.params.invoiceId)}`, {
+      method: 'POST',
+      body: { agent_email: req.user?.email || '', order_type: req.body?.order_type },
+    })
+    await writeLink(req.params.cid, { printshop_order_id: order.id, printshop_order_number: order.order_number })
+    res.status(201).json({ data: order })
+  }))
+
+  /** A sales order started directly. */
+  router.post('/orders/:cid', wrap(async (req, res) => {
+    const order = await printshop('/api/crm/orders', {
+      method: 'POST',
+      body: { ...req.body, agent_email: req.user?.email || '' },
+    })
+    await writeLink(req.params.cid, { printshop_order_id: order.id, printshop_order_number: order.order_number })
+    res.status(201).json({ data: order })
+  }))
+
+  router.get('/orders/:id', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/orders/${encodeURIComponent(req.params.id)}`) })
+  }))
+
+  router.patch('/orders/:id/status', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/orders/${encodeURIComponent(req.params.id)}/status`, {
+      method: 'PATCH', body: { status: req.body.status, agent_email: req.user?.email || '' },
+    }) })
+  }))
+
+  /* Order artwork — the one place artwork is captured. */
+  router.get('/order-artworks/:id', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/orders/${encodeURIComponent(req.params.id)}/artworks`) })
+  }))
+
+  router.post('/order-artworks/:id', wrap(async (req, res) => {
+    res.status(201).json({ data: await printshop(`/api/crm/orders/${encodeURIComponent(req.params.id)}/artworks`, {
+      method: 'POST',
+      body: { name: req.body?.name, fileName: req.body?.fileName, dataBase64: req.body?.dataBase64, agent_email: req.user?.email || '' },
+    }) })
+  }))
+
+  router.delete('/order-artworks/:id/:artworkId', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/orders/${encodeURIComponent(req.params.id)}/artworks/${encodeURIComponent(req.params.artworkId)}`, {
+      method: 'DELETE',
     }) })
   }))
 

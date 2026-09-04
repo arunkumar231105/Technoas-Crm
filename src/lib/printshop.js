@@ -48,6 +48,19 @@ export const printshop = {
     makePaymentLink: (id) => api.post(`/api/printshop/invoices/${enc(id)}/payment-link`, {}).then((r) => r.data),
   },
 
+  orders: {
+    fromInvoice: (conversationId, invoiceId, orderType) =>
+      api.post(`/api/printshop/orders/${enc(conversationId)}/from-invoice/${enc(invoiceId)}`, { order_type: orderType }).then((r) => r.data),
+    create: (conversationId, payload) =>
+      api.post(`/api/printshop/orders/${enc(conversationId)}`, payload).then((r) => r.data),
+    get: (id) => api.get(`/api/printshop/orders/${enc(id)}`).then((r) => r.data),
+    setStatus: (id, status) =>
+      api.patch(`/api/printshop/orders/${enc(id)}/status`, { status }).then((r) => r.data),
+    artworks: (id) => api.get(`/api/printshop/order-artworks/${enc(id)}`).then((r) => r.data || []),
+    addArtwork: (id, payload) => api.post(`/api/printshop/order-artworks/${enc(id)}`, payload).then((r) => r.data),
+    removeArtwork: (id, artworkId) => api.del(`/api/printshop/order-artworks/${enc(id)}/${enc(artworkId)}`).then((r) => r.data),
+  },
+
   /** BlankTex styles, in the shape Printshop's quote form expects. */
   catalog: {
     search: (q) => api.get(`/api/catalog/styles?search=${enc(q || '')}&limit=50`)

@@ -3,7 +3,7 @@ import { api } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
 import { useToast } from './ToastContext.jsx'
-import { usePrintshopLead, PrintshopCustomerTab, PrintshopQuoteTab, PrintshopInvoiceTab, PrintshopPaymentTab } from './printshop/PrintshopFlow.jsx'
+import { usePrintshopLead, PrintshopCustomerTab, PrintshopQuoteTab, PrintshopInvoiceTab, PrintshopPaymentTab, PrintshopSalesOrderTab } from './printshop/PrintshopFlow.jsx'
 
 // Field audit tag — kis user ne KAB validate/update kiya.
 const fmtAudit = (at) => { try { return new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) } catch { return '' } }
@@ -1522,7 +1522,8 @@ export default function LeadPanel({ conv, onClose }) {
             than raising a second bill. */}
         {tab === 'invoice' && (
           <PrintshopInvoiceTab conversationId={cid} lead={psLead} notify={toast}
-            onGoToCustomer={() => setTab('customer')} onGoToQuote={() => setTab('quote')} />
+            onGoToCustomer={() => setTab('customer')} onGoToQuote={() => setTab('quote')}
+            onGoToOrder={() => setTab('order')} />
         )}
 
         {/*
@@ -1541,25 +1542,14 @@ export default function LeadPanel({ conv, onClose }) {
             onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
         )}
 
-        {tab === 'order' && (<div className="space-y-3">
-          <DocBar label="Sales Order" number={vals.order_number} busy={genBusy === 'order'} msg={genBusy === '' && genMsg.startsWith('Sales Order') ? genMsg : ''} onGenerate={() => generateDoc('order')} onPreview={() => openPreview('order')} />
-          {/* Order items ab Invoice se aate hain (read-only) — alag order-lines maintain nahi karte. */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-            <div className="mb-1.5 text-[11px] font-bold text-slate-700">Order Items <span className="font-normal text-slate-400">— from the Invoice</span></div>
-            {(Array.isArray(vals.invoice_lines) && vals.invoice_lines.length) ? (
-              <div className="space-y-1">
-                {vals.invoice_lines.map((it, i) => (
-                  <div key={i} className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1 text-[11px] ring-1 ring-slate-100">
-                    <span className="min-w-0 truncate text-slate-700">{it.description || it.item_name || it.product || `Item ${i + 1}`}</span>
-                    <span className="whitespace-nowrap text-slate-500">{it.qty ?? it.quantity ?? ''} × ${it.unit_price ?? ''} = <b className="text-slate-700">${it.amount ?? ''}</b></span>
-                  </div>
-                ))}
-              </div>
-            ) : <div className="text-[11px] text-slate-400">No invoice items yet — fill the <b>Invoice</b> tab and they'll show here.</div>}
-          </div>
-          <div className={grid}>{renderFields(ORDER_FIELDS)}</div>
-          <p className="text-[10px] text-slate-400">Order details flow in from the Invoice / Payment — each field saves as soon as you validate it.</p>
-        </div>)}
+        {/* Sales Order is Printshop's now, like the others — and this is where
+            artwork is captured, which the quote and invoice deliberately skip.
+            Convert an invoice to a sales order (or start one), upload the
+            artwork, review the order, and send it to the chat. */}
+        {tab === 'order' && (
+          <PrintshopSalesOrderTab conversationId={cid} lead={psLead} notify={toast}
+            onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
+        )}
       </div>
 
       {/* Missing info strip */}

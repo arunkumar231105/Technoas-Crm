@@ -23,6 +23,7 @@ import { PrintshopInvoiceForm } from './PrintshopInvoiceForm.jsx'
 import { QuotePreview } from './QuotePreview.jsx'
 import { InvoicePreview } from './InvoicePreview.jsx'
 import { InvoiceReceiptPreview } from './InvoiceReceiptPreview.jsx'
+import { OrderPreview } from './OrderPreview.jsx'
 import '../../styles/printshop-forms.css'
 
 const money = (n, cur = 'USD') => {
@@ -40,11 +41,13 @@ const shortDate = (d) => d ? new Date(d).toLocaleDateString('en-US', { month: 's
 export function usePrintshopLead(conversationId) {
   const [state, setState] = useState({
     loading: true, error: '', link: null, customer: null,
-    quotations: [], invoices: [], prefill: null, agent: null,
+    quotations: [], invoices: [], orders: [], prefill: null, agent: null,
   })
-  // The quotation the agent pressed "Convert to Invoice" on. Held here rather
-  // than in the Quote tab so it survives the switch to the Invoice tab.
+  // The quotation the agent pressed "Convert to Invoice" on, and the invoice the
+  // agent pressed "Convert to Sales Order" on — held here so they survive the
+  // switch to the next tab.
   const [invoiceFromQuote, setInvoiceFromQuote] = useState(null)
+  const [orderFromInvoice, setOrderFromInvoice] = useState(null)
 
   const load = useCallback(async () => {
     if (!conversationId) return
@@ -53,13 +56,13 @@ export function usePrintshopLead(conversationId) {
       const r = await printshop.lead(conversationId)
       setState({
         loading: false, error: '', link: r.link, customer: r.customer,
-        quotations: r.quotations || [], invoices: r.invoices || [],
+        quotations: r.quotations || [], invoices: r.invoices || [], orders: r.orders || [],
         prefill: r.prefill, agent: r.agent,
       })
     } catch (e) {
       setState({
         loading: false, error: e?.message || 'Printshop could not be reached',
-        link: null, customer: null, quotations: [], invoices: [], prefill: null, agent: null,
+        link: null, customer: null, quotations: [], invoices: [], orders: [], prefill: null, agent: null,
       })
     }
   }, [conversationId])
@@ -82,7 +85,7 @@ export function usePrintshopLead(conversationId) {
     } catch { /* keep the prefill we already have */ }
   }, [conversationId])
 
-  return { ...state, invoiceFromQuote, setInvoiceFromQuote, reload: load, refreshPrefill, prefillVersion }
+  return { ...state, invoiceFromQuote, setInvoiceFromQuote, orderFromInvoice, setOrderFromInvoice, reload: load, refreshPrefill, prefillVersion }
 }
 
 /* ── Shared pieces ────────────────────────────────────────────────────────── */
@@ -393,7 +396,7 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
 
 /* ── Invoice tab ──────────────────────────────────────────────────────────── */
 
-export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGoToQuote, notify }) {
+export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGoToQuote, onGoToOrder, notify }) {
   const [preview, setPreview] = useState(null)     // the invoice being previewed
   const [previewKind, setPreviewKind] = useState('long')
   const [sending, setSending] = useState(false)
@@ -421,6 +424,14 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
       setPreview(typeof invoiceOrId === 'string' ? await printshop.invoices.get(invoiceOrId) : invoiceOrId)
     } catch (e) { notify?.(e?.message || 'Invoice could not be loaded', 'error') }
   }
+  const convertToOrder = async (inv) => {
+    try {
+      const order = await printshop.orders.fromInvoice(conversationId, inv.id, inv.order_type)
+      lead.setOrderFromInvoice(order)
+      onGoToOrder?.()
+    } catch (e) { notify?.(e?.message || 'Could not convert to a sales order', 'error') }
+  }
+
   const sendToChat = async (format) => {
     if (!preview) return
     setSending(format)
@@ -490,6 +501,8 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
                   <button onClick={() => openPreview(inv.id, 'long')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Long</button>
                   <button onClick={() => openForSend(inv, 'long')} disabled={sending}
                     className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
+                  <button onClick={() => convertToOrder(inv)}
+                    className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">→ Sales Order</button>
                 </div>
               </div>
             ))}
@@ -647,6 +660,222 @@ export function PrintshopPaymentTab({ conversationId, lead, onGoToCustomer, onGo
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+/* ── Sales Order tab ──────────────────────────────────────────────────────── */
+
+// The one place artwork is captured. A file becomes a data URL and goes to the
+// order's artwork store on Printshop; the list refreshes from what was saved.
+function OrderArtwork({ order, notify, onChanged }) {
+  const [arts, setArts] = useState(Array.isArray(order.artworks) ? order.artworks : [])
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try { setArts(await printshop.orders.artworks(order.id)) } catch { /* keep */ }
+  }, [order.id])
+  useEffect(() => { load() }, [load])
+
+  const onFiles = async (files) => {
+    const list = [...files]
+    if (!list.length) return
+    setBusy(true)
+    try {
+      for (const f of list) {
+        const dataBase64 = await new Promise((res, rej) => {
+          const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f)
+        })
+        await printshop.orders.addArtwork(order.id, { name: f.name.replace(/\.[^.]+$/, ''), fileName: f.name, dataBase64 })
+      }
+      await load(); onChanged?.()
+      notify?.(`${list.length} artwork${list.length > 1 ? 's' : ''} added`, 'success')
+    } catch (e) { notify?.(e?.message || 'Artwork upload failed', 'error') }
+    finally { setBusy(false) }
+  }
+
+  const remove = async (a) => {
+    setBusy(true)
+    try { await printshop.orders.removeArtwork(order.id, a.id); await load(); onChanged?.() }
+    catch (e) { notify?.(e?.message || 'Could not remove artwork', 'error') }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Artwork ({arts.length})</h4>
+        <label className={`cursor-pointer rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700 ${busy ? 'opacity-50' : ''}`}>
+          {busy ? 'Uploading…' : '+ Upload artwork'}
+          <input type="file" accept="image/*,.pdf" multiple hidden disabled={busy}
+            onChange={(e) => { onFiles(e.target.files); e.target.value = '' }} />
+        </label>
+      </div>
+      {arts.length === 0 ? (
+        <p className="py-3 text-center text-[11px] text-slate-400">No artwork yet — a sales order needs its artwork before it goes to production.</p>
+      ) : (
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+          {arts.map((a) => (
+            <div key={a.id} className="overflow-hidden rounded-lg border border-slate-200">
+              <div className="flex h-20 items-center justify-center bg-slate-50">
+                {a.file_url && a.file_type !== 'pdf'
+                  ? <img src={a.file_url} alt={a.name} className="max-h-full max-w-full object-contain" />
+                  : <span className="text-[10px] text-slate-400">{(a.file_type || 'file').toUpperCase()}</span>}
+              </div>
+              <div className="flex items-center justify-between gap-1 px-1.5 py-1">
+                <span className="truncate text-[10px] font-semibold text-slate-600" title={a.name}>{a.artwork_no || a.name}</span>
+                <button onClick={() => remove(a)} disabled={busy} className="shrink-0 text-[11px] text-rose-500 hover:text-rose-700">✕</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
+  const [openOrder, setOpenOrder] = useState(null)   // the order being worked on (full getById)
+  const [preview, setPreview] = useState(null)
+  const [sending, setSending] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [newType, setNewType] = useState('apparel')
+
+  // When the agent converted an invoice, load that order fully so its items and
+  // artwork are here to work on.
+  const wantId = lead.orderFromInvoice?.id || null
+  useEffect(() => {
+    if (!wantId) return
+    let live = true
+    printshop.orders.get(wantId).then((o) => { if (live) setOpenOrder(o) }).catch(() => {})
+    return () => { live = false }
+  }, [wantId])
+
+  if (lead.loading) return <Loading />
+  if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
+  if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a sales order" /></div>
+
+  const openExisting = async (id) => {
+    try { setOpenOrder(await printshop.orders.get(id)) }
+    catch (e) { notify?.(e?.message || 'Order could not be opened', 'error') }
+  }
+
+  const newBlank = async () => {
+    setCreating(true)
+    try {
+      const order = await printshop.orders.create(conversationId, {
+        customer_id: lead.customer.id, order_type: newType, items: [],
+      })
+      const full = await printshop.orders.get(order.id)
+      setOpenOrder(full)
+      await lead.reload()
+      notify?.(`Sales order ${order.order_number} created`, 'success')
+    } catch (e) { notify?.(e?.message || 'Sales order could not be created', 'error') }
+    finally { setCreating(false) }
+  }
+
+  const refreshOpen = async () => {
+    if (!openOrder) return
+    try { setOpenOrder(await printshop.orders.get(openOrder.id)) } catch { /* keep */ }
+  }
+
+  const sendToChat = async (format) => {
+    if (!preview) return
+    setSending(format)
+    try {
+      await sendDocumentToChat({
+        conversationId,
+        selector: '.ps-order-print .page',
+        baseName: preview.order_number,
+        caption: `Sales Order ${preview.order_number}`,
+        format,
+      })
+      if (preview.status === 'Draft') {
+        try { await printshop.orders.setStatus(preview.id, 'Confirmed'); lead.reload() } catch { /* leave as is */ }
+      }
+      notify?.(`Sales order ${preview.order_number} sent to the chat`, 'success')
+    } catch (e) { notify?.(e?.message || 'The sales order could not be sent', 'error') }
+    finally { setSending(false) }
+  }
+
+  const closeForm = () => { setOpenOrder(null); lead.setOrderFromInvoice(null) }
+
+  return (
+    <div className="ps-embed-shell">
+      {/* Every sales order this customer has. */}
+      <div className="mb-4 rounded-lg border border-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+          <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            Sales orders for {lead.customer.name} ({lead.orders.length})
+          </h4>
+          <div className="flex items-center gap-1.5">
+            {openOrder && (
+              <button onClick={closeForm} className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">✕ Close</button>
+            )}
+            <select value={newType} onChange={(e) => setNewType(e.target.value)} className="rounded-md border border-slate-200 px-2 py-1.5 text-[11px] font-semibold text-slate-600">
+              <option value="apparel">Apparel</option>
+              <option value="dtf">DTF</option>
+              <option value="gangsheet">Gangsheet</option>
+            </select>
+            <button onClick={newBlank} disabled={creating} className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+              {creating ? 'Creating…' : '+ New Sales Order'}
+            </button>
+          </div>
+        </div>
+        {lead.orders.length === 0 ? (
+          <p className="px-3 py-4 text-center text-[11px] text-slate-400">
+            No sales orders yet — press <strong>+ New Sales Order</strong>, or open an invoice on the{' '}
+            <button onClick={onGoToInvoice} className="font-semibold text-brand-600 underline">Invoice</button> tab and press <strong>→ Sales Order</strong>.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {lead.orders.map((o) => (
+              <div key={o.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
+                <span className="text-[12px] font-bold text-slate-800">{o.order_number}</span>
+                <StatusChip status={o.status} />
+                <span className="text-[11px] text-slate-500">{shortDate(o.created_at)}</span>
+                <span className="text-[11px] capitalize text-slate-500">{o.order_type}</span>
+                {o.invoice_number && <span className="text-[11px] text-slate-400">from {o.invoice_number}</span>}
+                <span className="text-[12px] font-semibold text-slate-800">{money(o.total, o.currency)}</span>
+                <div className="ml-auto flex shrink-0 gap-1.5">
+                  <button onClick={() => openExisting(o.id)} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Open</button>
+                  <button onClick={async () => { try { setPreview(await printshop.orders.get(o.id)) } catch (e) { notify?.(e?.message, 'error') } }}
+                    className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700">Preview / Send</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* The order being worked on: its lines, its artwork, and a way to review + send. */}
+      {openOrder && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+            <div>
+              <span className="text-[13px] font-bold text-slate-800">{openOrder.order_number}</span>
+              <StatusChip status={openOrder.status} />
+              <span className="ml-2 text-[11px] text-slate-500">{money(openOrder.total, openOrder.currency)} · {(openOrder.items || []).length} line{(openOrder.items || []).length === 1 ? '' : 's'}</span>
+              {openOrder.invoice_number && <span className="ml-2 text-[11px] text-slate-400">from {openOrder.invoice_number}</span>}
+            </div>
+            <button onClick={async () => { try { setPreview(await printshop.orders.get(openOrder.id)) } catch (e) { notify?.(e?.message, 'error') } }}
+              className="rounded-md bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700">
+              Preview &amp; Send
+            </button>
+          </div>
+          <OrderArtwork order={openOrder} notify={notify} onChanged={() => { refreshOpen(); lead.reload() }} />
+        </div>
+      )}
+
+      {preview && (
+        <PreviewModal
+          title={`Sales order preview — ${preview.order_number}`}
+          sending={sending}
+          onSend={sendToChat}
+          onClose={() => setPreview(null)}>
+          <OrderPreview order={preview} notify={notify} />
+        </PreviewModal>
+      )}
     </div>
   )
 }
