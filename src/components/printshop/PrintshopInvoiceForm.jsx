@@ -81,7 +81,7 @@ function calculateInvoiceTotals({ itemsTotal, rushCharges, shippingCharges, rush
 }
 
 export function PrintshopInvoiceForm({
-  conversationId, quote, agentName, savedInvoice, onSaved, onPreview, notify,
+  conversationId, quote, customer, agentName, savedInvoice, onSaved, onPreview, notify,
 }) {
   const [invoiceStatus, setInvoiceStatus] = useState(savedInvoice?.status || 'Draft')
   const [invoiceDate, setInvoiceDate] = useState(todayISO())
@@ -180,6 +180,27 @@ export function PrintshopInvoiceForm({
       })))
     }
   }, [quote])
+
+  // A direct invoice — no quotation behind it. Fill the customer the same way
+  // picking one on Printshop's invoice screen would: name, contacts, and the
+  // billing/shipping addresses off the saved customer record.
+  const custHydrated = useRef(null)
+  useEffect(() => {
+    if (quote || !customer || custHydrated.current === customer.id) return
+    custHydrated.current = customer.id
+    setCustomerId(customer.id || '')
+    setCustomerText(customer.name || '')
+    setBillingEmail(customer.email || '')
+    setContactNumber(customer.company_phone_number || customer.phone || customer.mobile_number || '')
+    const addrs = Array.isArray(customer.addresses) ? customer.addresses : []
+    const line = (a) => a ? [a.line1, a.line2, a.city, a.state, a.zipcode, a.country].map((v) => String(v ?? '').trim()).filter(Boolean).join(', ') : ''
+    const bill = addrs.find((a) => a.address_type === 'billing') || {}
+    const ship = addrs.find((a) => a.address_type === 'shipping') || {}
+    if (line(bill)) setBillingAddress(line(bill))
+    if (line(ship)) setShippingAddress(line(ship))
+    else if (line(bill)) setShippingAddress(line(bill))
+  }, [quote, customer])
+
 
   // Catalog rows carry stable BlankTex ids. Bring the live colour/size/SKU lists
   // back so the agent can still change them, without touching the snapshot.

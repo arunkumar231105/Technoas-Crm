@@ -359,6 +359,8 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
   const [preview, setPreview] = useState(null)     // the invoice being previewed
   const [previewKind, setPreviewKind] = useState('long')
   const [sending, setSending] = useState(false)
+  // A blank invoice the agent writes directly, without a quotation behind it.
+  const [composing, setComposing] = useState(false)
 
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
@@ -391,9 +393,13 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
       // Printshop, by Printshop's own status rules. A settled invoice is left
       // alone: Draft → Sent is the only move this makes.
       if (full.status === 'Draft') {
-        try { await printshop.invoices.setStatus(full.id, 'Sent'); lead.reload() }
+        try { await printshop.invoices.setStatus(full.id, 'Sent') }
         catch (e) { notify?.(`Sent to the chat, but Printshop still shows it as Draft: ${e.message}`, 'error') }
       }
+      // Mint the payment link now, so it is already waiting on the Payment tab —
+      // best-effort, never blocks the send.
+      printshop.invoices.makePaymentLink(full.id).catch(() => {})
+      lead.reload()
       notify?.(`Invoice ${full.invoice_number} sent to the chat`, 'success')
     } catch (e) {
       notify?.(e?.message || 'The invoice could not be sent', 'error')
@@ -408,16 +414,22 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
           <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
             Invoices for {lead.customer.name} ({lead.invoices.length})
           </h4>
-          {quote && (
-            <button onClick={() => lead.setInvoiceFromQuote(null)}
+          {(quote || composing) ? (
+            <button onClick={() => { lead.setInvoiceFromQuote(null); setComposing(false) }}
               className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">
               ✕ Close form
+            </button>
+          ) : (
+            <button onClick={() => { lead.setInvoiceFromQuote(null); setComposing(true) }}
+              className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700">
+              + New Invoice
             </button>
           )}
         </div>
         {lead.invoices.length === 0 ? (
           <p className="px-3 py-4 text-center text-[11px] text-slate-400">
-            No invoices yet — open a quotation on the Quote tab and press{' '}
+            No invoices yet — press <strong>+ New Invoice</strong> above to write one directly, or open a
+            quotation on the Quote tab and press{' '}
             <button onClick={onGoToQuote} className="font-semibold text-brand-600 underline">Convert to Invoice</button>.
           </p>
         ) : (
@@ -442,21 +454,22 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
         )}
       </div>
 
-      {quote ? (
+      {(quote || composing) ? (
         <PrintshopInvoiceForm
-          key={`invoice-${quote.id}`}
+          key={quote ? `invoice-${quote.id}` : 'invoice-blank'}
           conversationId={conversationId}
           quote={quote}
+          customer={lead.customer}
           agentName={lead.agent?.name || ''}
           savedInvoice={null}
           notify={notify}
-          onSaved={async (inv) => { await lead.reload(); if (inv) { setPreview(inv); setPreviewKind('long') } }}
+          onSaved={async (inv) => { setComposing(false); await lead.reload(); if (inv) { setPreview(inv); setPreviewKind('long') } }}
           onPreview={(inv, kind) => { setPreview(inv); setPreviewKind(kind || 'long') }}
         />
       ) : (
         <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-6 text-center text-[11px] text-slate-400">
-          Pick a quotation on the Quote tab and press <strong>Convert to Invoice</strong> to open the invoice form here,
-          filled in from that quotation.
+          Press <strong>+ New Invoice</strong> to write one directly (for a walk-up order, no quotation needed),
+          or pick a quotation on the Quote tab and press <strong>Convert to Invoice</strong>.
         </p>
       )}
 
@@ -474,6 +487,123 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
             : <InvoicePreview invoice={preview} notify={notify} />}
         </PreviewModal>
       )}
+    </div>
+  )
+}
+
+/* ── Payment tab ──────────────────────────────────────────────────────────── */
+
+// One row: an invoice and its payment link. Reads the existing link; mints one
+// (finalising a draft first) only when the agent asks. Copy puts the URL on the
+// clipboard; Send to Chat drops it into the conversation as a message.
+function PaymentRow({ conversationId, invoice, notify, onChanged }) {
+  const [state, setState] = useState({ loading: true, url: null, payable: null, reason: '' })
+  const [busy, setBusy] = useState(false)
+
+  const refresh = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true }))
+    try {
+      const d = await printshop.invoices.paymentLink(invoice.id)
+      setState({ loading: false, url: d.url, payable: d.payable, reason: d.reason || '' })
+    } catch (e) {
+      setState({ loading: false, url: null, payable: false, reason: e?.message || 'could not load' })
+    }
+  }, [invoice.id])
+
+  useEffect(() => { refresh() }, [refresh])
+
+  const make = async () => {
+    setBusy(true)
+    try {
+      const d = await printshop.invoices.makePaymentLink(invoice.id)
+      setState({ loading: false, url: d.url, payable: true, reason: '' })
+      onChanged?.()
+      notify?.(`Payment link ready for ${invoice.invoice_number}`, 'success')
+    } catch (e) { notify?.(e?.message || 'Payment link could not be created', 'error') }
+    finally { setBusy(false) }
+  }
+
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(state.url); notify?.('Link copied', 'success') }
+    catch { notify?.('Could not copy — select and copy the link manually', 'error') }
+  }
+
+  const sendToChat = async () => {
+    setBusy(true)
+    try {
+      await api.post('/api/meta/send', {
+        conversationId,
+        text: `Here is the secure payment link for invoice ${invoice.invoice_number} (${money(invoice.balance_due || invoice.total, invoice.currency)}):\n${state.url}`,
+        clientTs: Date.now(),
+        clientId: `paylink-${invoice.id}`,
+      })
+      notify?.('Payment link sent to the chat', 'success')
+    } catch (e) { notify?.(e?.message || 'Could not send the link', 'error') }
+    finally { setBusy(false) }
+  }
+
+  const paid = invoice.status === 'Paid' || !(Number(invoice.balance_due) > 0)
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
+      <span className="text-[12px] font-bold text-slate-800">{invoice.invoice_number}</span>
+      <StatusChip status={invoice.status} />
+      <span className="text-[12px] font-semibold text-slate-800">{money(invoice.total, invoice.currency)}</span>
+      {Number(invoice.balance_due) > 0
+        ? <span className="text-[11px] text-rose-600">due {money(invoice.balance_due, invoice.currency)}</span>
+        : <span className="text-[11px] font-semibold text-emerald-600">settled</span>}
+
+      <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+        {paid ? (
+          <span className="text-[11px] font-semibold text-emerald-600">✓ Paid — no link needed</span>
+        ) : state.loading ? (
+          <span className="text-[11px] text-slate-400">Checking link…</span>
+        ) : state.url ? (
+          <>
+            <a href={state.url} target="_blank" rel="noreferrer" className="max-w-[220px] truncate text-[11px] text-brand-600 underline" title={state.url}>{state.url}</a>
+            <button onClick={copy} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Copy</button>
+            <button onClick={sendToChat} disabled={busy} className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
+          </>
+        ) : (
+          <button onClick={make} disabled={busy}
+            className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
+            {busy ? 'Working…' : (invoice.status === 'Draft' ? 'Finalise & get link' : 'Generate payment link')}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function PrintshopPaymentTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
+  if (lead.loading) return <Loading />
+  if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
+  if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a payment" /></div>
+
+  return (
+    <div className="ps-embed-shell">
+      <div className="rounded-lg border border-slate-200">
+        <div className="border-b border-slate-200 px-3 py-2">
+          <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            Payment links for {lead.customer.name} ({lead.invoices.length} invoice{lead.invoices.length === 1 ? '' : 's'})
+          </h4>
+          <p className="mt-0.5 text-[10px] text-slate-400">
+            Each invoice's own Printshop pay link — one link per invoice, the same URL the customer pays on. Copy it or send it to the chat.
+          </p>
+        </div>
+        {lead.invoices.length === 0 ? (
+          <p className="px-3 py-4 text-center text-[11px] text-slate-400">
+            No invoices yet — make one on the{' '}
+            <button onClick={onGoToInvoice} className="font-semibold text-brand-600 underline">Invoice</button> tab, and its payment link appears here.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {lead.invoices.map((inv) => (
+              <PaymentRow key={inv.id} conversationId={conversationId} invoice={inv} notify={notify} onChanged={lead.reload} />
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

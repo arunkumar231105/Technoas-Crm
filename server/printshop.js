@@ -248,20 +248,39 @@ export function printshopRoutes({ authRequired }) {
    * values as the fallback for a lead that is not a customer yet.
    */
   router.get('/lead/:cid', wrap(async (req, res) => {
-    const link = await readLink(req.params.cid)
-    const bundle = await getLeadBundle(req.params.cid)
+    // readLink and the panel bundle don't depend on each other — run them together.
+    const [link, bundle] = await Promise.all([
+      readLink(req.params.cid),
+      getLeadBundle(req.params.cid),
+    ])
     const conv = findById('conversations', req.params.cid)
     let customer = null
     let quotations = []
     let invoices = []
     if (link.customer_id) {
-      // One customer places more than one order, so the panel lists what they
-      // already have rather than assuming a conversation holds a single quote.
-      const cid = encodeURIComponent(link.customer_id)
+      // The lists are the same database, so read them directly rather than
+      // sending the CRM out over the public URL and back for each one — that was
+      // three internet round-trips on every panel open. Only the full customer
+      // record (addresses + contacts, a heavy join) still goes through the
+      // service route, and it runs alongside them.
+      const id = link.customer_id
       ;[customer, quotations, invoices] = await Promise.all([
-        printshop(`/api/crm/customers/${cid}`).catch(() => null),
-        printshop(`/api/crm/quotations?customer_id=${cid}`).catch(() => []),
-        printshop(`/api/crm/invoices?customer_id=${cid}`).catch(() => []),
+        printshop(`/api/crm/customers/${encodeURIComponent(id)}`).catch(() => null),
+        dbQuery(
+          `SELECT q.id, q.quote_number, q.status, q.order_type, q.total, q.currency,
+                  q.revision_number, q.created_at, q.valid_until, u.name AS created_by_name,
+                  (SELECT i.id FROM public.invoices i WHERE i.quote_id = q.id ORDER BY i.created_at LIMIT 1) AS invoice_id,
+                  (SELECT i.invoice_number FROM public.invoices i WHERE i.quote_id = q.id ORDER BY i.created_at LIMIT 1) AS invoice_number
+             FROM public.quotations q LEFT JOIN public.users u ON u.id = q.created_by
+            WHERE q.customer_id = $1 AND q.deleted_at IS NULL
+            ORDER BY q.created_at DESC LIMIT 50`, [id]).then((r) => r.rows).catch(() => []),
+        dbQuery(
+          `SELECT i.id, i.invoice_number, i.status, i.order_type, i.total, i.amount_paid,
+                  i.balance_due, i.currency, i.issue_date, i.due_date, i.created_at,
+                  i.quote_id, q.quote_number
+             FROM public.invoices i LEFT JOIN public.quotations q ON q.id = i.quote_id
+            WHERE COALESCE(i.customer_id, q.customer_id) = $1 AND i.deleted_at IS NULL
+            ORDER BY i.created_at DESC LIMIT 50`, [id]).then((r) => r.rows).catch(() => []),
       ])
     }
     res.json({
@@ -341,6 +360,21 @@ export function printshopRoutes({ authRequired }) {
     res.json({ data: await printshop(`/api/crm/invoices/${encodeURIComponent(req.params.id)}/status`, {
       method: 'PATCH',
       body: { status: req.body.status, agent_email: req.user?.email || '' },
+    }) })
+  }))
+
+  /* ── Invoice payment links ─────────────────────────────────────────────── */
+
+  /** The invoice's current payment link, if any (nothing is minted). */
+  router.get('/invoices/:id/payment-link', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/invoices/${encodeURIComponent(req.params.id)}/payment-link`) })
+  }))
+
+  /** Get (or mint) the invoice's payment link — Printshop finalises a draft first. */
+  router.post('/invoices/:id/payment-link', wrap(async (req, res) => {
+    res.json({ data: await printshop(`/api/crm/invoices/${encodeURIComponent(req.params.id)}/payment-link`, {
+      method: 'POST',
+      body: { agent_email: req.user?.email || '' },
     }) })
   }))
 

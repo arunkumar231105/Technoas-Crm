@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import PaymentLinkBox from './PaymentLinkBox'
 import { api } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
 import { useToast } from './ToastContext.jsx'
-import { usePrintshopLead, PrintshopCustomerTab, PrintshopQuoteTab, PrintshopInvoiceTab } from './printshop/PrintshopFlow.jsx'
+import { usePrintshopLead, PrintshopCustomerTab, PrintshopQuoteTab, PrintshopInvoiceTab, PrintshopPaymentTab } from './printshop/PrintshopFlow.jsx'
 
 // Field audit tag — kis user ne KAB validate/update kiya.
 const fmtAudit = (at) => { try { return new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) } catch { return '' } }
@@ -1325,7 +1324,7 @@ export default function LeadPanel({ conv, onClose }) {
   // Product & Artwork is gone: the product detail is now captured on the
   // quotation itself (category, style, colour, size, qty), which is where
   // Printshop keeps it, so a second place to type it only invited disagreement.
-  const TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['order', 'Sales Order'], ['payment', 'Payment'], ['orderhistory', 'Order History'], ['shipping', 'Delivery']]
+  const TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['orderhistory', 'Order History'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['payment', 'Payment'], ['order', 'Sales Order'], ['shipping', 'Delivery']]
   // Readable columns: panel ki chaudai ke hisaab se (chhote panel me 1-2, wide me 3). Cramped nahi.
   const grid = wide
     ? 'grid gap-3 grid-cols-2 lg:grid-cols-3'
@@ -1534,9 +1533,13 @@ export default function LeadPanel({ conv, onClose }) {
           actually lives. The pay_* fields still exist on the lead; nothing is
           shown for them here.
         */}
-        {tab === 'payment' && (<div className="space-y-3">
-          <PaymentLinkBox conversationId={cid} />
-        </div>)}
+        {/* Payment: each invoice's own Printshop pay link — one link per invoice,
+            the same URL the customer pays on. Made when the invoice is sent, and
+            copyable / sendable to the chat from here. */}
+        {tab === 'payment' && (
+          <PrintshopPaymentTab conversationId={cid} lead={psLead} notify={toast}
+            onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
+        )}
 
         {tab === 'order' && (<div className="space-y-3">
           <DocBar label="Sales Order" number={vals.order_number} busy={genBusy === 'order'} msg={genBusy === '' && genMsg.startsWith('Sales Order') ? genMsg : ''} onGenerate={() => generateDoc('order')} onPreview={() => openPreview('order')} />

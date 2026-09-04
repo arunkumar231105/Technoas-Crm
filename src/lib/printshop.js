@@ -43,6 +43,9 @@ export const printshop = {
     get: (id) => api.get(`/api/printshop/invoices/${enc(id)}`).then((r) => r.data),
     setStatus: (id, status) =>
       api.patch(`/api/printshop/invoices/${enc(id)}/status`, { status }).then((r) => r.data),
+    // The invoice's payment link — read the current one, or make/finalise it.
+    paymentLink: (id) => api.get(`/api/printshop/invoices/${enc(id)}/payment-link`).then((r) => r.data),
+    makePaymentLink: (id) => api.post(`/api/printshop/invoices/${enc(id)}/payment-link`, {}).then((r) => r.data),
   },
 
   /** BlankTex styles, in the shape Printshop's quote form expects. */
