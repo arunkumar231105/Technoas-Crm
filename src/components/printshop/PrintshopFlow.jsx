@@ -140,7 +140,7 @@ const StatusChip = ({ status }) => (
  * screen inside `selector`, which is a preview rendered from what Printshop
  * stored, so what is sent is what Printshop holds.
  */
-async function captureCanvas(selector, scale = 1.6) {
+async function captureCanvas(selector, scale = 1.35) {
   const node = document.querySelector(selector)
   if (!node) throw new Error('The preview is not open')
   // Wait only as long as the images inside actually need — the logo and the QR
@@ -152,9 +152,8 @@ async function captureCanvas(selector, scale = 1.6) {
     : new Promise((r) => { im.onload = im.onerror = r; setTimeout(r, 1200) })))
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
   const { default: html2canvas } = await import('html2canvas')
-  // scale 1.6 (not 2) is still crisp for a screenshot but noticeably faster to
-  // rasterise and much smaller to upload.
-  return html2canvas(node, { scale, backgroundColor: '#ffffff', useCORS: true, logging: false })
+  // A screenshot, so 1.35 is crisp enough and much faster to rasterise + upload.
+  return html2canvas(node, { scale, backgroundColor: '#ffffff', useCORS: true, logging: false, imageTimeout: 4000, removeContainer: true })
 }
 
 /**
@@ -164,21 +163,25 @@ async function captureCanvas(selector, scale = 1.6) {
  */
 async function sendDocumentToChat({ conversationId, selector, baseName, caption, format = 'image' }) {
   const canvas = await captureCanvas(selector)
+  const jpeg = canvas.toDataURL('image/jpeg', 0.9)   // a document photo — JPEG is far smaller than PNG, so it uploads fast
   let dataBase64, fileName, fileType
   if (format === 'pdf') {
     const { jsPDF } = await import('jspdf')
     const iw = canvas.width, ih = canvas.height
     const pdf = new jsPDF({ orientation: ih >= iw ? 'portrait' : 'landscape', unit: 'pt', format: 'a4' })
     const pageW = pdf.internal.pageSize.getWidth(), pageH = pdf.internal.pageSize.getHeight()
-    // Fit the whole document onto one page, keeping its shape.
-    const ratio = Math.min(pageW / iw, pageH / ih)
+    const ratio = Math.min(pageW / iw, pageH / ih)   // fit the whole document onto one page, keeping its shape
     const w = iw * ratio, h = ih * ratio
-    pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', (pageW - w) / 2, 0, w, h)
-    dataBase64 = pdf.output('datauristring')
+    pdf.addImage(jpeg, 'JPEG', (pageW - w) / 2, 0, w, h)
+    // jsPDF's datauristring is `data:application/pdf;filename=…;base64,…` — the
+    // server strips `data:<type>;base64,` and that extra `;filename=` left the
+    // bytes corrupt, so the PDF never opened. Read the blob to a clean data URL.
+    const blob = pdf.output('blob')
+    dataBase64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob) })
     fileName = `${baseName}.pdf`; fileType = 'application/pdf'
   } else {
-    dataBase64 = canvas.toDataURL('image/png')
-    fileName = `${baseName}.png`; fileType = 'image/png'
+    dataBase64 = jpeg
+    fileName = `${baseName}.jpg`; fileType = 'image/jpeg'
   }
   await api.post('/api/meta/send-file', {
     conversationId, fileName, fileType, dataBase64, text: caption,
@@ -735,6 +738,55 @@ function OrderArtwork({ order, notify, onChanged }) {
   )
 }
 
+// The converted/created order, laid out with its real lines and totals — the
+// populated form the agent expects to see — plus artwork upload and Send.
+function OpenOrderView({ order, notify, onArtworkChanged, onPreview }) {
+  const cur = order.currency || 'USD'
+  const items = Array.isArray(order.items) ? order.items : []
+  const cols = order.order_type === 'dtf'
+    ? ['Artwork', 'No', 'Size', 'Qty', 'Rate', 'Amount']
+    : order.order_type === 'gangsheet'
+    ? ['Size', 'Artworks', 'Sheets', 'Price/Sheet', 'Amount']
+    : ['Category', 'Item', 'Color', 'Size', 'Qty', 'Unit $', 'Amount']
+  const cells = (it) => order.order_type === 'dtf'
+    ? [it.artwork_name || 'DTF', it.artwork_no || '—', it.size || (it.width_inches && it.height_inches ? `${it.width_inches}"×${it.height_inches}"` : '—'), it.qty, money(it.unit_price, cur), money(it.amount, cur)]
+    : order.order_type === 'gangsheet'
+    ? [it.size || '—', it.no_artworks || 1, it.qty, money(it.price_per_sheet, cur), money(it.amount, cur)]
+    : [it.category || '—', it.item || it.description || 'Item', it.color || it.colors || '—', it.size || it.sizes || '—', it.qty, money(it.unit_price, cur), money(it.amount, cur)]
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-lg border border-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
+          <div>
+            <span className="text-[13px] font-bold text-slate-800">{order.order_number}</span>
+            <StatusChip status={order.status} />
+            <span className="ml-2 text-[11px] capitalize text-slate-500">{order.order_type}</span>
+            {order.invoice_number && <span className="ml-2 text-[11px] text-slate-400">from {order.invoice_number}</span>}
+          </div>
+          <button onClick={onPreview} className="rounded-md bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700">Preview &amp; Send</button>
+        </div>
+        {/* Customer + deadline */}
+        <div className="flex flex-wrap gap-x-6 gap-y-1 px-3 py-2 text-[11px]">
+          <span><span className="text-slate-400">Customer:</span> <b className="text-slate-700">{order.customer_name || order.supplier_name || '—'}</b></span>
+          {order.deadline && <span><span className="text-slate-400">Deadline:</span> <b className="text-slate-700">{shortDate(order.deadline)}</b></span>}
+          <span><span className="text-slate-400">Total:</span> <b className="text-slate-700">{money(order.total, cur)}</b></span>
+        </div>
+        {/* Lines — the exact data Printshop stored */}
+        <div className="overflow-x-auto px-3 pb-3">
+          <table className="w-full text-[11px]">
+            <thead><tr className="text-left text-slate-500">{cols.map((c, i) => <th key={i} className="py-1 pr-3 font-semibold">{c}</th>)}</tr></thead>
+            <tbody>{items.map((it, i) => (
+              <tr key={it.id || i} className="border-t border-slate-100">{cells(it).map((c, j) => <td key={j} className="py-1 pr-3 text-slate-700">{c}</td>)}</tr>
+            ))}{!items.length && <tr><td colSpan={cols.length} className="py-3 text-center text-slate-400">No lines.</td></tr>}</tbody>
+          </table>
+        </div>
+      </div>
+      <OrderArtwork order={order} notify={notify} onChanged={onArtworkChanged} />
+    </div>
+  )
+}
+
 export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
   const [openOrder, setOpenOrder] = useState(null)   // the order being worked on (full getById)
   const [preview, setPreview] = useState(null)
@@ -846,24 +898,11 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
         />
       )}
 
-      {/* The order being worked on: its lines, its artwork, and a way to review + send. */}
-      {openOrder && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-            <div>
-              <span className="text-[13px] font-bold text-slate-800">{openOrder.order_number}</span>
-              <StatusChip status={openOrder.status} />
-              <span className="ml-2 text-[11px] text-slate-500">{money(openOrder.total, openOrder.currency)} · {(openOrder.items || []).length} line{(openOrder.items || []).length === 1 ? '' : 's'}</span>
-              {openOrder.invoice_number && <span className="ml-2 text-[11px] text-slate-400">from {openOrder.invoice_number}</span>}
-            </div>
-            <button onClick={async () => { try { setPreview(await printshop.orders.get(openOrder.id)) } catch (e) { notify?.(e?.message, 'error') } }}
-              className="rounded-md bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700">
-              Preview &amp; Send
-            </button>
-          </div>
-          <OrderArtwork order={openOrder} notify={notify} onChanged={() => { refreshOpen(); lead.reload() }} />
-        </div>
-      )}
+      {/* The converted/created order — its exact data from Printshop, its artwork,
+          and a way to review + send. The order is already saved in Printshop
+          (convert or create wrote it); this shows what it holds and takes the
+          artwork it still needs. */}
+      {openOrder && <OpenOrderView order={openOrder} notify={notify} onArtworkChanged={() => { refreshOpen(); lead.reload() }} onPreview={async () => { try { setPreview(await printshop.orders.get(openOrder.id)) } catch (e) { notify?.(e?.message, 'error') } }} />}
 
       {preview && (
         <PreviewModal
