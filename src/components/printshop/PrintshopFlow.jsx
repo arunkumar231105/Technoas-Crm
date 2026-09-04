@@ -501,8 +501,10 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
                   <button onClick={() => openPreview(inv.id, 'long')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Long</button>
                   <button onClick={() => openForSend(inv, 'long')} disabled={sending}
                     className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
-                  <button onClick={() => convertToOrder(inv)}
-                    className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">→ Sales Order</button>
+                  {inv.status === 'Paid' && (
+                    <button onClick={() => convertToOrder(inv)}
+                      className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">→ Sales Order</button>
+                  )}
                 </div>
               </div>
             ))}
@@ -739,7 +741,6 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
   const [preview, setPreview] = useState(null)
   const [sending, setSending] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [newType, setNewType] = useState('apparel')
 
   // When the agent converted an invoice, load that order fully so its items and
   // artwork are here to work on.
@@ -760,16 +761,21 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
     catch (e) { notify?.(e?.message || 'Order could not be opened', 'error') }
   }
 
-  const newBlank = async () => {
+  // A sales order in Printshop is raised from a fully paid invoice, so New Sales
+  // Order converts the customer's most recent paid one. Convert is idempotent —
+  // if that invoice already has an order, it opens that.
+  const newFromPaid = async () => {
+    const paid = (lead.invoices || []).find((i) => i.status === 'Paid')
+    if (!paid) {
+      notify?.('A sales order is raised from a paid invoice — take payment on the Payment tab first.', 'error')
+      return
+    }
     setCreating(true)
     try {
-      const order = await printshop.orders.create(conversationId, {
-        customer_id: lead.customer.id, order_type: newType, items: [],
-      })
-      const full = await printshop.orders.get(order.id)
-      setOpenOrder(full)
+      const order = await printshop.orders.fromInvoice(conversationId, paid.id, paid.order_type)
+      setOpenOrder(await printshop.orders.get(order.id))
       await lead.reload()
-      notify?.(`Sales order ${order.order_number} created`, 'success')
+      notify?.(`Sales order ${order.order_number} ready`, 'success')
     } catch (e) { notify?.(e?.message || 'Sales order could not be created', 'error') }
     finally { setCreating(false) }
   }
@@ -812,20 +818,15 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
             {openOrder && (
               <button onClick={closeForm} className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">✕ Close</button>
             )}
-            <select value={newType} onChange={(e) => setNewType(e.target.value)} className="rounded-md border border-slate-200 px-2 py-1.5 text-[11px] font-semibold text-slate-600">
-              <option value="apparel">Apparel</option>
-              <option value="dtf">DTF</option>
-              <option value="gangsheet">Gangsheet</option>
-            </select>
-            <button onClick={newBlank} disabled={creating} className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+            <button onClick={newFromPaid} disabled={creating} className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
               {creating ? 'Creating…' : '+ New Sales Order'}
             </button>
           </div>
         </div>
         {lead.orders.length === 0 ? (
           <p className="px-3 py-4 text-center text-[11px] text-slate-400">
-            No sales orders yet — press <strong>+ New Sales Order</strong>, or open an invoice on the{' '}
-            <button onClick={onGoToInvoice} className="font-semibold text-brand-600 underline">Invoice</button> tab and press <strong>→ Sales Order</strong>.
+            No sales orders yet. A sales order is raised from a <strong>paid</strong> invoice — take payment on the{' '}
+            <button onClick={onGoToInvoice} className="font-semibold text-brand-600 underline">Invoice</button> / Payment tabs, then press <strong>→ Sales Order</strong> on the paid invoice (or <strong>+ New Sales Order</strong> here).
           </p>
         ) : (
           <div className="divide-y divide-slate-100">
