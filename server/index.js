@@ -15,7 +15,6 @@ import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile,
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
 import { listStyles, getStyle } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
-import { printshopRoutes } from './printshop.js'
 import { cwEnabled, cwShadowMode, cwSendEnabled, cwStoreShadow, cwSendMessage, cwSendToPsid, cwSendFileToPsid, cwConvForPsid, cwShadowStats, cwReconcile, startChatwootReconcile, cwInstagramConversations, cwContactAvatars } from './chatwoot.js'
 import { tmConfigured, tmBaseUrl, tmHealth, tmStats, tmListTasks, tmCreateTask, tmUsers, tmTask, tmTransition, tmComment, tmRemind, tmNotifications } from './taskmgmt.js'
 import { startDecoinksEventBridge } from './decoinks-events.js'
@@ -2504,51 +2503,7 @@ app.post('/api/leads/backfill-orders', authRequired, async (req, res) => {
     res.json({ ok: true, ...summary })
   } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
-// Order Summary — poori chat padh kar customer ke LATEST order ki details STRUCTURED
-// nikaalo, bilkul us shape me jo Printshop ke quote form ka prefill padhta hai
-// (server/printshop.js -> prefillFromBundle). Isse "Generate order summary" seedha
-// Quote tab ke fields bhar deta hai. Keys yahan bundle ke flat field-names hain,
-// isliye ye object jaisa hai waisa hi refreshPrefill(overlay) me chala jaata hai.
-const ORDER_QUOTE_SYSTEM = `You are a print-shop (custom apparel / DTF printing) CRM assistant. Read the ENTIRE conversation and pull out the customer's LATEST / most-recent order as STRUCTURED JSON, so it can pre-fill a quotation form.
-
-Output ONLY this JSON object (no markdown, no commentary). Use "" (or [] for line_items) for anything not clearly stated — NEVER guess or invent a value:
-{
-  "first_name":"", "last_name":"", "business_name":"", "email":"",
-  "mobile_number":"", "whatsapp":"", "wechat":"", "segment":"",
-  "shipping_country":"", "shipping_state":"", "shipping_city":"", "shipping_postcode":"",
-  "billing_address":"", "shipping_address":"",
-  "required_delivery_date":"YYYY-MM-DD or empty",
-  "lead_source":"", "customer_requirement_summary":"", "quote_notes":"", "internal_notes":"",
-  "grand_total":"", "shipping_charges":"", "quote_rush_services":"", "discount":"",
-  "line_items":[
-    {
-      "quote_type":"apparel | dtf | gangsheet",
-      "category":"apparel garment type e.g. T-Shirt, Hoodie, Polo, Sweatshirt",
-      "item_name":"short description of the item / design",
-      "color":"garment colour",
-      "size":"size(s) as stated e.g. Large, or 'S:2, M:3, L:1'",
-      "brand_style":"garment brand/style e.g. Gildan 5000",
-      "style_code":"", "sku":"",
-      "artwork_no":"for dtf: artwork/design number if any",
-      "width":"for dtf: transfer width", "height":"for dtf: transfer height",
-      "sheet_size":"for gangsheet: sheet size",
-      "artwork_count":"for gangsheet: number of artworks on the sheet",
-      "qty":0,
-      "unit_price":0
-    }
-  ]
-}
-
-RULES:
-- Use ONLY facts stated in the chat. If a detail is not mentioned, leave it "" (or [] / 0). Never invent quantities, prices, sizes, colours, artwork, or contact details.
-- quote_type: "apparel" for garments (T-Shirts, Hoodies, Polos, Sweatshirts), "dtf" for DTF transfers, "gangsheet" for gang sheets. Fill only the fields that apply to that type; leave the rest "".
-- One object per distinct product/line the customer wants. If no product/pricing was discussed, return "line_items": [].
-- Extract ONLY the CUSTOMER's own contact/address details — NEVER the shop's or agent's.
-- Numbers: digits only, no "$" or commas. Dates: YYYY-MM-DD (resolve relative dates against "Today's date").
-- grand_total = final agreed total if one was stated; discount / shipping_charges / rush only if actually quoted.
-- Output valid JSON only.`
-
-// Order Summary — poori chat padh kar customer ke LATEST order ki summary AI generate kare.
+// Order History — poori chat padh kar customer ke LATEST order ki summary AI generate kare.
 // Optional { prompt } = custom instruction (agent likhe to usi hisaab se).
 app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
   if (!aiConfigured()) return res.status(400).json({ error: 'OpenAI not configured — set OPENAI_API_KEY' })
@@ -2558,7 +2513,10 @@ app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
       .filter((m) => m.conversation_id === id && (m.text || '').trim() && m.dir !== 'note')
       .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0))
     if (!msgs.length) return res.json({ summary: '' })
-    const transcript = msgs.map((m) => `${m.dir === 'in' ? 'Customer' : 'Agent'}: ${m.text}`).join('\n').slice(0, 24000)
+    // Keep the NEWEST messages when a chat is very long — the latest order lives at the end,
+    // so slice from the tail (old code kept the oldest 24k and dropped recent updates).
+    const full = msgs.map((m) => `${m.dir === 'in' ? 'Customer' : 'Agent'}: ${m.text}`).join('\n')
+    const transcript = full.length > 60000 ? full.slice(-60000) : full
     const custom = String(req.body?.prompt || '').trim()
     const sys = `You are a print-shop (custom apparel / DTF printing) CRM assistant. Read the ENTIRE conversation and write a DETAILED, well-organised summary of the customer's LATEST / most-recent order.
 
@@ -2583,16 +2541,8 @@ COVER (only what applies, in this order):
 
 Be thorough and specific using the chat's own details; use full sentences in "Conversation Notes" and short "Label: value" lines for the specifics.`
     const user = `${custom ? `Agent instruction (follow this): ${custom}\n\n` : ''}CONVERSATION:\n${transcript}`
-    // The human-readable summary and the structured quote fields are independent
-    // AI calls — run them together so the second one costs no extra wall-clock.
-    const today = new Date().toISOString().slice(0, 10)
-    const conv = findById('conversations', id)
-    const quoteUser = `Today's date: ${today}\nCustomer name: ${conv?.name || 'Unknown'}\nChannel: ${conv?.channel || ''}\n\nCONVERSATION:\n${transcript}`
-    const [out, quote] = await Promise.all([
-      chatText(sys, user, { tag: 'order-summary' }),
-      chatJSON(ORDER_QUOTE_SYSTEM, quoteUser, { tag: 'order-summary-quote' }).catch(() => null),
-    ])
-    res.json({ summary: out || '', quote: quote || null })
+    const out = await chatText(sys, user, { tag: 'order-summary' })
+    res.json({ summary: out || '' })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
 
@@ -2697,11 +2647,6 @@ app.get('/api/catalog/styles/:id', authRequired, async (req, res) => {
   try { res.json(await getStyle(req.params.id)) }
   catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
-
-// ---- Printshop bridge — the lead panel's Customer and Quotation forms post here.
-// Kept in its own module on purpose: routes written inline in this file have been
-// lost once already to a whole-file rewrite, and the agent's Submit must not be.
-app.use('/api/printshop', printshopRoutes({ authRequired }))
 
 // ---- Quotation / Invoice / Sales Order generate (numbers Decoinks ke shared counter se) ----
 const DOC_SECTION = { quotation: 'quote', invoice: 'invoice', order: 'order' }
