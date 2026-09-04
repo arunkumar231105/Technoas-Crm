@@ -438,5 +438,15 @@ export function printshopRoutes({ authRequired }) {
     }) })
   }))
 
+  // Per-line image upload for the order form — stores the picture in Printshop
+  // and returns its URL, which the line then carries (front/back artwork,
+  // mockups, DTF artwork), exactly like Printshop's own order screen.
+  router.post('/upload-image', wrap(async (req, res) => {
+    res.json({ data: await printshop('/api/crm/upload-image', {
+      method: 'POST',
+      body: { dataBase64: req.body?.dataBase64, fileName: req.body?.fileName },
+    }) })
+  }))
+
   return router
 }

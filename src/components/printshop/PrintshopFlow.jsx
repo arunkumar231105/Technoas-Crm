@@ -49,6 +49,10 @@ export function usePrintshopLead(conversationId) {
   // switch to the next tab.
   const [invoiceFromQuote, setInvoiceFromQuote] = useState(null)
   const [orderFromInvoice, setOrderFromInvoice] = useState(null)
+  // The invoice the agent pressed "→ Sales Order" on — held so the Sales Order
+  // tab can open the order FORM pre-filled from it (review, then save), rather
+  // than creating the order behind the agent's back.
+  const [convertInvoice, setConvertInvoice] = useState(null)
 
   const load = useCallback(async () => {
     if (!conversationId) return
@@ -70,6 +74,21 @@ export function usePrintshopLead(conversationId) {
 
   useEffect(() => { load() }, [load])
 
+  // A background refresh that does NOT flip `loading` — so polling for a
+  // payment (invoice → Paid, balance → 0 once the Stripe webhook settles it)
+  // updates the lists in place without blanking the tab to a spinner.
+  const reloadSilent = useCallback(async () => {
+    if (!conversationId) return
+    try {
+      const r = await printshop.lead(conversationId)
+      setState((s) => ({
+        ...s, error: '', link: r.link, customer: r.customer,
+        quotations: r.quotations || [], invoices: r.invoices || [], orders: r.orders || [],
+        prefill: r.prefill, agent: r.agent,
+      }))
+    } catch { /* keep what we have */ }
+  }, [conversationId])
+
   /**
    * Re-open the forms with what the panel is holding unsaved — the values the AI
    * just pulled out of the chat. Bumping the version remounts them, which is
@@ -86,7 +105,7 @@ export function usePrintshopLead(conversationId) {
     } catch { /* keep the prefill we already have */ }
   }, [conversationId])
 
-  return { ...state, invoiceFromQuote, setInvoiceFromQuote, orderFromInvoice, setOrderFromInvoice, reload: load, refreshPrefill, prefillVersion }
+  return { ...state, invoiceFromQuote, setInvoiceFromQuote, orderFromInvoice, setOrderFromInvoice, convertInvoice, setConvertInvoice, reload: load, reloadSilent, refreshPrefill, prefillVersion }
 }
 
 /* ── Shared pieces ────────────────────────────────────────────────────────── */
@@ -407,6 +426,15 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
   // A blank invoice the agent writes directly, without a quotation behind it.
   const [composing, setComposing] = useState(false)
 
+  // While the agent is on the Invoice tab, poll Printshop silently so a payment
+  // made on the link flips the invoice to Paid / due $0 here on its own — the
+  // Stripe webhook settles it in Printshop, and this picks that up.
+  const { reloadSilent } = lead
+  useEffect(() => {
+    const id = setInterval(() => { reloadSilent() }, 20000)
+    return () => clearInterval(id)
+  }, [reloadSilent])
+
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
   if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="an invoice" /></div>
@@ -428,12 +456,18 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
       setPreview(typeof invoiceOrId === 'string' ? await printshop.invoices.get(invoiceOrId) : invoiceOrId)
     } catch (e) { notify?.(e?.message || 'Invoice could not be loaded', 'error') }
   }
+  // Convert to a sales order: open the Printshop order FORM on the Sales Order
+  // tab, pre-filled from this invoice, so the agent reviews it (and attaches the
+  // artwork after saving) rather than an order being created behind their back.
+  // The list row is only a summary — fetch the FULL invoice (items, addresses,
+  // quote link) so every field populates, exactly as Printshop's convert does.
   const convertToOrder = async (inv) => {
     try {
-      const order = await printshop.orders.fromInvoice(conversationId, inv.id, inv.order_type)
-      lead.setOrderFromInvoice(order)
+      const full = await printshop.invoices.get(inv.id)
+      lead.setConvertInvoice(full)
+      lead.setOrderFromInvoice(null)
       onGoToOrder?.()
-    } catch (e) { notify?.(e?.message || 'Could not convert to a sales order', 'error') }
+    } catch (e) { notify?.(e?.message || 'Could not open the sales order form', 'error') }
   }
 
   const sendToChat = async (format) => {
@@ -472,6 +506,9 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
           <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
             Invoices for {lead.customer.name} ({lead.invoices.length})
           </h4>
+          <div className="flex items-center gap-1.5">
+          <button onClick={() => lead.reloadSilent?.()} title="Refresh payment status"
+            className="rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-500 hover:bg-slate-50">↻ Refresh</button>
           {(quote || composing) ? (
             <button onClick={() => { lead.setInvoiceFromQuote(null); setComposing(false) }}
               className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">
@@ -483,6 +520,7 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
               + New Invoice
             </button>
           )}
+          </div>
         </div>
         {lead.invoices.length === 0 ? (
           <p className="px-3 py-4 text-center text-[11px] text-slate-400">
@@ -506,7 +544,7 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
                   <button onClick={() => openForSend(inv, 'long')} disabled={sending}
                     className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
                   <button onClick={() => convertToOrder(inv)}
-                    className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">→ Sales Order</button>
+                    className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">Convert to Sales Order</button>
                 </div>
               </div>
             ))}
@@ -636,6 +674,15 @@ function PaymentRow({ conversationId, invoice, notify, onChanged }) {
 }
 
 export function PrintshopPaymentTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
+  // Poll silently while the agent is on the Payment tab: when a link is paid,
+  // the Stripe webhook settles the invoice in Printshop and this reflects it
+  // (Paid, balance $0) without a manual reopen.
+  const { reloadSilent } = lead
+  useEffect(() => {
+    const id = setInterval(() => { reloadSilent() }, 20000)
+    return () => clearInterval(id)
+  }, [reloadSilent])
+
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
   if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a payment" /></div>
@@ -738,50 +785,28 @@ function OrderArtwork({ order, notify, onChanged }) {
   )
 }
 
-// The converted/created order, laid out with its real lines and totals — the
-// populated form the agent expects to see — plus artwork upload and Send.
+// The converted/created order — shown as the EXACT Printshop SALES ORDER document
+// (a faithful port, `OrderPreview`), plus artwork upload and Send beneath it.
 function OpenOrderView({ order, notify, onArtworkChanged, onPreview }) {
-  const cur = order.currency || 'USD'
-  const items = Array.isArray(order.items) ? order.items : []
-  const cols = order.order_type === 'dtf'
-    ? ['Artwork', 'No', 'Size', 'Qty', 'Rate', 'Amount']
-    : order.order_type === 'gangsheet'
-    ? ['Size', 'Artworks', 'Sheets', 'Price/Sheet', 'Amount']
-    : ['Category', 'Item', 'Color', 'Size', 'Qty', 'Unit $', 'Amount']
-  const cells = (it) => order.order_type === 'dtf'
-    ? [it.artwork_name || 'DTF', it.artwork_no || '—', it.size || (it.width_inches && it.height_inches ? `${it.width_inches}"×${it.height_inches}"` : '—'), it.qty, money(it.unit_price, cur), money(it.amount, cur)]
-    : order.order_type === 'gangsheet'
-    ? [it.size || '—', it.no_artworks || 1, it.qty, money(it.price_per_sheet, cur), money(it.amount, cur)]
-    : [it.category || '—', it.item || it.description || 'Item', it.color || it.colors || '—', it.size || it.sizes || '—', it.qty, money(it.unit_price, cur), money(it.amount, cur)]
-
   return (
     <div className="space-y-3">
-      <div className="rounded-lg border border-slate-200">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
-          <div>
-            <span className="text-[13px] font-bold text-slate-800">{order.order_number}</span>
-            <StatusChip status={order.status} />
-            <span className="ml-2 text-[11px] capitalize text-slate-500">{order.order_type}</span>
-            {order.invoice_number && <span className="ml-2 text-[11px] text-slate-400">from {order.invoice_number}</span>}
-          </div>
-          <button onClick={onPreview} className="rounded-md bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700">Preview &amp; Send</button>
+      {/* Control bar — order id + the way to review and send */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+        <div>
+          <span className="text-[13px] font-bold text-slate-800">{order.order_number}</span>
+          <StatusChip status={order.status} />
+          <span className="ml-2 text-[11px] capitalize text-slate-500">{order.order_type}</span>
+          {order.invoice_number && <span className="ml-2 text-[11px] text-slate-400">from {order.invoice_number}</span>}
         </div>
-        {/* Customer + deadline */}
-        <div className="flex flex-wrap gap-x-6 gap-y-1 px-3 py-2 text-[11px]">
-          <span><span className="text-slate-400">Customer:</span> <b className="text-slate-700">{order.customer_name || order.supplier_name || '—'}</b></span>
-          {order.deadline && <span><span className="text-slate-400">Deadline:</span> <b className="text-slate-700">{shortDate(order.deadline)}</b></span>}
-          <span><span className="text-slate-400">Total:</span> <b className="text-slate-700">{money(order.total, cur)}</b></span>
-        </div>
-        {/* Lines — the exact data Printshop stored */}
-        <div className="overflow-x-auto px-3 pb-3">
-          <table className="w-full text-[11px]">
-            <thead><tr className="text-left text-slate-500">{cols.map((c, i) => <th key={i} className="py-1 pr-3 font-semibold">{c}</th>)}</tr></thead>
-            <tbody>{items.map((it, i) => (
-              <tr key={it.id || i} className="border-t border-slate-100">{cells(it).map((c, j) => <td key={j} className="py-1 pr-3 text-slate-700">{c}</td>)}</tr>
-            ))}{!items.length && <tr><td colSpan={cols.length} className="py-3 text-center text-slate-400">No lines.</td></tr>}</tbody>
-          </table>
-        </div>
+        <button onClick={onPreview} className="rounded-md bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700">Preview &amp; Send</button>
       </div>
+
+      {/* The sales order exactly as Printshop prints it */}
+      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <OrderPreview order={order} notify={notify} embedded />
+      </div>
+
+      {/* Artwork upload — the thing a work order still needs before production */}
       <OrderArtwork order={order} notify={notify} onChanged={onArtworkChanged} />
     </div>
   )
@@ -793,9 +818,13 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
   const [sending, setSending] = useState(false)
   // Writing a new order directly (no invoice behind it).
   const [composing, setComposing] = useState(false)
+  // Converting an invoice: the order FORM, pre-filled from that invoice + its
+  // quotation, so the agent reviews it and saves.
+  const convertInvoice = lead.convertInvoice
+  const [convertQuote, setConvertQuote] = useState(null)
 
   // When the agent converted an invoice, load that order fully so its items and
-  // artwork are here to work on.
+  // artwork are here to work on. (Legacy path — convert now opens the form.)
   const wantId = lead.orderFromInvoice?.id || null
   useEffect(() => {
     if (!wantId) return
@@ -803,6 +832,28 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
     printshop.orders.get(wantId).then((o) => { if (live) setOpenOrder(o) }).catch(() => {})
     return () => { live = false }
   }, [wantId])
+
+  // Pull the invoice's quotation so the form can hydrate its item lines.
+  useEffect(() => {
+    const qid = convertInvoice?.quote_id
+    if (!qid) { setConvertQuote(null); return }
+    let live = true
+    printshop.quotations.get(qid).then((q) => { if (live) setConvertQuote(q) }).catch(() => {})
+    return () => { live = false }
+  }, [convertInvoice?.quote_id])
+
+  // Printshop keeps ONE sales order per invoice. If this invoice already has one,
+  // don't send the agent into a convert form that would only fail with "a sales
+  // order already exists" — open the order they already have instead.
+  const existingForInvoice = convertInvoice ? lead.orders.find((o) => o.invoice_id === convertInvoice.id) : null
+  useEffect(() => {
+    if (!convertInvoice || !existingForInvoice) return
+    let live = true
+    printshop.orders.get(existingForInvoice.id)
+      .then((o) => { if (live) { setOpenOrder(o); lead.setConvertInvoice(null); notify?.(`This invoice already has sales order ${o.order_number} — opened it.`, 'info') } })
+      .catch(() => {})
+    return () => { live = false }
+  }, [convertInvoice, existingForInvoice?.id])
 
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
@@ -837,7 +888,7 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
     finally { setSending(false) }
   }
 
-  const closeForm = () => { setOpenOrder(null); lead.setOrderFromInvoice(null) }
+  const closeForm = () => { setOpenOrder(null); lead.setOrderFromInvoice(null); lead.setConvertInvoice(null); setComposing(false) }
 
   return (
     <div className="ps-embed-shell">
@@ -848,10 +899,10 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
             Sales orders for {lead.customer.name} ({lead.orders.length})
           </h4>
           <div className="flex items-center gap-1.5">
-            {openOrder && (
+            {(openOrder || composing || convertInvoice) && (
               <button onClick={closeForm} className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">✕ Close</button>
             )}
-            <button onClick={() => { setOpenOrder(null); lead.setOrderFromInvoice(null); setComposing(true) }}
+            <button onClick={() => { setOpenOrder(null); lead.setOrderFromInvoice(null); lead.setConvertInvoice(null); setComposing(true) }}
               className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700">
               + New Sales Order
             </button>
@@ -883,17 +934,29 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
         )}
       </div>
 
-      {composing && (
+      {/* New sales order written directly, or an invoice being converted — the
+          same Printshop order form either way, pre-filled when converting. */}
+      {(composing || convertInvoice) && (
         <PrintshopOrderForm
+          key={convertInvoice ? `convert-${convertInvoice.id}` : 'compose'}
           conversationId={conversationId}
           customer={lead.customer}
           agentName={lead.agent?.name || ''}
+          invoice={convertInvoice || null}
+          quote={convertInvoice ? convertQuote : null}
           notify={notify}
-          onCancel={() => setComposing(false)}
+          onCancel={closeForm}
           onSaved={async (order) => {
             setComposing(false)
-            try { setOpenOrder(await printshop.orders.get(order.id)) } catch { setOpenOrder(order) }
-            await lead.reload()
+            lead.setConvertInvoice(null)
+            // Load the saved order once, then show it three ways — inline (with
+            // artwork), and straight into the preview modal — the same "saved →
+            // preview" beat the Quote and Invoice tabs give.
+            let full = order
+            try { full = await printshop.orders.get(order.id) } catch { /* use what create returned */ }
+            setOpenOrder(full)
+            setPreview(full)
+            await (lead.reloadSilent ? lead.reloadSilent() : lead.reload())
           }}
         />
       )}

@@ -61,6 +61,11 @@ export const printshop = {
     removeArtwork: (id, artworkId) => api.del(`/api/printshop/order-artworks/${enc(id)}/${enc(artworkId)}`).then((r) => r.data),
   },
 
+  /** Store a per-line image (base64 data URL) and get back its URL — what the
+   *  order form's artwork/mockup cells use, mirroring Printshop's own upload. */
+  uploadImage: (dataBase64, fileName) =>
+    api.post('/api/printshop/upload-image', { dataBase64, fileName }).then((r) => r.data),
+
   /** BlankTex styles, in the shape Printshop's quote form expects. */
   catalog: {
     search: (q) => api.get(`/api/catalog/styles?search=${enc(q || '')}&limit=50`)
