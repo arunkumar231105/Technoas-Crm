@@ -1077,6 +1077,9 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohSummary, setOhSummary] = useState('')   // Order History — AI-generated latest-order summary
   const [ohPrompt, setOhPrompt] = useState('')     // optional custom instruction
   const [ohBusy, setOhBusy] = useState(false)
+  const [ohEditing, setOhEditing] = useState(false)   // Order History — agent editing the summary
+  const [ohDraft, setOhDraft] = useState('')          // editable copy while editing
+  const [ohSending, setOhSending] = useState(false)   // Order History — sending summary to chat
 
   const cid = conv?.id
   const toast = useToast()
@@ -1086,7 +1089,7 @@ export default function LeadPanel({ conv, onClose }) {
   // what the other auto-fills from.
   const psLead = usePrintshopLead(cid)
   // load any previously generated order-history summary for this conversation (per-browser)
-  useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt('') }, [cid])
+  useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt(''); setOhEditing(false) }, [cid])
   const generateOrderHistory = async () => {
     if (!cid) return
     setOhBusy(true)
@@ -1096,6 +1099,23 @@ export default function LeadPanel({ conv, onClose }) {
       setOhSummary(s)
       try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
     } catch (e) { setErr(e.message || 'Order summary failed') } finally { setOhBusy(false) }
+  }
+
+  // The summary is the AI's draft; the agent can change it before it goes out.
+  const saveOhEdit = () => {
+    const v = ohDraft.trim()
+    setOhSummary(v); setOhEditing(false)
+    try { if (cid) { v ? localStorage.setItem('oh-' + cid, v) : localStorage.removeItem('oh-' + cid) } } catch { /* ignore */ }
+  }
+  // Send the order summary into the customer's conversation as a message.
+  const sendOhToChat = async () => {
+    if (!cid || !ohSummary.trim()) return
+    setOhSending(true)
+    try {
+      await api.post('/api/meta/send', { conversationId: cid, text: ohSummary.trim(), clientTs: Date.now(), clientId: `ordsum-${Date.now()}` })
+      toast('Order summary sent to the chat', 'success')
+    } catch (e) { toast(e?.message || 'Could not send the summary', 'error') }
+    finally { setOhSending(false) }
   }
 
   // gpt-4o extract 10-40s lamba hota hai; is dauran network blip / backend-restart se browser
@@ -1471,11 +1491,31 @@ export default function LeadPanel({ conv, onClose }) {
             {ohBusy ? 'Generating…' : (ohSummary ? '↻ Regenerate' : '✨ Generate order summary')}
           </button>
           {ohBusy && <div className="rounded-lg border border-dashed border-brand-200 bg-brand-50/40 p-4 text-center text-[12px] text-brand-700">🧾 Reading the chat and building the latest order summary…</div>}
-          {!ohBusy && ohSummary && (
+          {!ohBusy && ohSummary && ohEditing && (
+            <div className="rounded-lg border border-brand-200 bg-white p-3">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Edit Order Summary</span>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setOhEditing(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
+                  <button onClick={saveOhEdit} className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
+                </div>
+              </div>
+              <textarea value={ohDraft} onChange={(e) => setOhDraft(e.target.value)} rows={12}
+                className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
+            </div>
+          )}
+          {!ohBusy && ohSummary && !ohEditing && (
             <div className="rounded-lg border border-slate-200 bg-white p-3">
               <div className="mb-1.5 flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Latest Order Summary</span>
-                <button onClick={() => { navigator.clipboard?.writeText(ohSummary) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
+                <div className="flex items-center gap-2.5">
+                  <button onClick={() => { setOhDraft(ohSummary); setOhEditing(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
+                  <button onClick={() => { navigator.clipboard?.writeText(ohSummary) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
+                  <button onClick={sendOhToChat} disabled={ohSending}
+                    className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+                    {ohSending ? 'Sending…' : '➤ Send to Chat'}
+                  </button>
+                </div>
               </div>
               <div className="space-y-0.5 text-[12.5px] leading-relaxed text-slate-800">
                 {ohSummary.split('\n').map((raw, i) => {
