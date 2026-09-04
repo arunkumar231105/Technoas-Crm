@@ -1074,12 +1074,13 @@ export default function LeadPanel({ conv, onClose }) {
   const [preview, setPreview] = useState(null)  // { kind, title, html } — quote/invoice preview modal
   const [ai, setAi] = useState(null)            // AI-enriched read-only insights (Leads dashboard wale fields)
   const [audit, setAudit] = useState({})        // field -> { by, byId, at }  (kaun-kab validate)
-  const [ohSummary, setOhSummary] = useState('')   // Order History — AI-generated latest-order summary
+  const [ohSummary, setOhSummary] = useState('')   // Order Summary — AI-generated latest-order summary
   const [ohPrompt, setOhPrompt] = useState('')     // optional custom instruction
   const [ohBusy, setOhBusy] = useState(false)
-  const [ohEditing, setOhEditing] = useState(false)   // Order History — agent editing the summary
+  const [ohEditing, setOhEditing] = useState(false)   // Order Summary — agent editing the summary
   const [ohDraft, setOhDraft] = useState('')          // editable copy while editing
-  const [ohSending, setOhSending] = useState(false)   // Order History — sending summary to chat
+  const [ohSending, setOhSending] = useState(false)   // Order Summary — sending summary to chat
+  const [ohFilledQuote, setOhFilledQuote] = useState(false)   // Order Summary — auto-filled the Quote form
 
   const cid = conv?.id
   const toast = useToast()
@@ -1089,15 +1090,28 @@ export default function LeadPanel({ conv, onClose }) {
   // what the other auto-fills from.
   const psLead = usePrintshopLead(cid)
   // load any previously generated order-history summary for this conversation (per-browser)
-  useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt(''); setOhEditing(false) }, [cid])
+  useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false) }, [cid])
   const generateOrderHistory = async () => {
     if (!cid) return
-    setOhBusy(true)
+    setOhBusy(true); setOhFilledQuote(false)
     try {
       const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}`, { prompt: ohPrompt })
       const s = r?.summary || ''
       setOhSummary(s)
       try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
+      // The structured details of this latest order go straight into the Quote
+      // form's prefill — so the Quote tab opens already filled (auto-fill on
+      // generate). The overlay keys are the panel's own field names, which is
+      // exactly what refreshPrefill overlays onto the Printshop mapping.
+      const q = r?.quote
+      if (q && typeof q === 'object') {
+        const overlay = { ...q }
+        // An empty rows array would wipe any line items already captured — only
+        // push rows when the AI actually found some in the chat.
+        if (!Array.isArray(overlay.line_items) || overlay.line_items.length === 0) delete overlay.line_items
+        try { await psLead.refreshPrefill(overlay); setOhFilledQuote(true) }
+        catch { /* keep the summary; the quote just won't auto-fill this time */ }
+      }
     } catch (e) { setErr(e.message || 'Order summary failed') } finally { setOhBusy(false) }
   }
 
@@ -1339,12 +1353,12 @@ export default function LeadPanel({ conv, onClose }) {
 
   // The order the work actually happens in: a lead becomes a customer, the
   // customer gets a quote, the quote becomes an invoice, the invoice becomes a
-  // sales order, and the order gets paid. Order History and Delivery are
+  // sales order, and the order gets paid. Order Summary and Delivery are
   // reference, not steps, so they sit after it.
   // Product & Artwork is gone: the product detail is now captured on the
   // quotation itself (category, style, colour, size, qty), which is where
   // Printshop keeps it, so a second place to type it only invited disagreement.
-  const TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['orderhistory', 'Order History'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['payment', 'Payment'], ['order', 'Sales Order'], ['shipping', 'Delivery']]
+  const TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['orderhistory', 'Order Summary'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['payment', 'Payment'], ['order', 'Sales Order'], ['shipping', 'Delivery']]
   // Readable columns: panel ki chaudai ke hisaab se (chhote panel me 1-2, wide me 3). Cramped nahi.
   const grid = wide
     ? 'grid gap-3 grid-cols-2 lg:grid-cols-3'
@@ -1480,8 +1494,8 @@ export default function LeadPanel({ conv, onClose }) {
 
         {tab === 'orderhistory' && (<div className="space-y-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-800">Order History</h3>
-            <p className="text-[11px] leading-snug text-slate-500">AI reads the whole chat and generates a summary of the customer's <b>latest order</b> — products, qty, sizes, colors, artwork, price, payment &amp; delivery. You can add a custom instruction (optional).</p>
+            <h3 className="text-sm font-bold text-slate-800">Order Summary</h3>
+            <p className="text-[11px] leading-snug text-slate-500">AI reads the whole chat and generates a summary of the customer's <b>latest order</b> — products, qty, sizes, colors, artwork, price, payment &amp; delivery — and auto-fills those details into the <b>Quote</b> tab. You can add a custom instruction (optional).</p>
           </div>
           <textarea value={ohPrompt} onChange={(e) => setOhPrompt(e.target.value)} rows={2}
             placeholder="Optional: what to focus on (e.g. 'only pricing and payment', or 'compare the last 2 orders')…"
@@ -1534,6 +1548,15 @@ export default function LeadPanel({ conv, onClose }) {
                   )
                 })}
               </div>
+            </div>
+          )}
+          {!ohBusy && ohFilledQuote && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+              <span className="text-[11px] font-semibold text-emerald-800">✓ These details were filled into the Quote form.</span>
+              <button onClick={() => setTab('quote')}
+                className="shrink-0 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">
+                Open Quote →
+              </button>
             </div>
           )}
           {!ohBusy && !ohSummary && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-8 text-center text-[12px] text-slate-400">No summary yet — click "Generate" above.</div>}

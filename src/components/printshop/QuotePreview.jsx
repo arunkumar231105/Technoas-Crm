@@ -522,7 +522,6 @@ function ApparelTable({ items }) {
               <td>{item.category || '—'}</td>
               <td className="left">
                 <div className="item-main">{item.description}</div>
-                <small>{[item.brand, item.model, item.catalog_sku].filter(Boolean).join(' · ')}</small>
               </td>
               <td>
                 {colors.length > 0 ? colors.map((c) => (

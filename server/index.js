@@ -2504,7 +2504,51 @@ app.post('/api/leads/backfill-orders', authRequired, async (req, res) => {
     res.json({ ok: true, ...summary })
   } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
-// Order History — poori chat padh kar customer ke LATEST order ki summary AI generate kare.
+// Order Summary — poori chat padh kar customer ke LATEST order ki details STRUCTURED
+// nikaalo, bilkul us shape me jo Printshop ke quote form ka prefill padhta hai
+// (server/printshop.js -> prefillFromBundle). Isse "Generate order summary" seedha
+// Quote tab ke fields bhar deta hai. Keys yahan bundle ke flat field-names hain,
+// isliye ye object jaisa hai waisa hi refreshPrefill(overlay) me chala jaata hai.
+const ORDER_QUOTE_SYSTEM = `You are a print-shop (custom apparel / DTF printing) CRM assistant. Read the ENTIRE conversation and pull out the customer's LATEST / most-recent order as STRUCTURED JSON, so it can pre-fill a quotation form.
+
+Output ONLY this JSON object (no markdown, no commentary). Use "" (or [] for line_items) for anything not clearly stated — NEVER guess or invent a value:
+{
+  "first_name":"", "last_name":"", "business_name":"", "email":"",
+  "mobile_number":"", "whatsapp":"", "wechat":"", "segment":"",
+  "shipping_country":"", "shipping_state":"", "shipping_city":"", "shipping_postcode":"",
+  "billing_address":"", "shipping_address":"",
+  "required_delivery_date":"YYYY-MM-DD or empty",
+  "lead_source":"", "customer_requirement_summary":"", "quote_notes":"", "internal_notes":"",
+  "grand_total":"", "shipping_charges":"", "quote_rush_services":"", "discount":"",
+  "line_items":[
+    {
+      "quote_type":"apparel | dtf | gangsheet",
+      "category":"apparel garment type e.g. T-Shirt, Hoodie, Polo, Sweatshirt",
+      "item_name":"short description of the item / design",
+      "color":"garment colour",
+      "size":"size(s) as stated e.g. Large, or 'S:2, M:3, L:1'",
+      "brand_style":"garment brand/style e.g. Gildan 5000",
+      "style_code":"", "sku":"",
+      "artwork_no":"for dtf: artwork/design number if any",
+      "width":"for dtf: transfer width", "height":"for dtf: transfer height",
+      "sheet_size":"for gangsheet: sheet size",
+      "artwork_count":"for gangsheet: number of artworks on the sheet",
+      "qty":0,
+      "unit_price":0
+    }
+  ]
+}
+
+RULES:
+- Use ONLY facts stated in the chat. If a detail is not mentioned, leave it "" (or [] / 0). Never invent quantities, prices, sizes, colours, artwork, or contact details.
+- quote_type: "apparel" for garments (T-Shirts, Hoodies, Polos, Sweatshirts), "dtf" for DTF transfers, "gangsheet" for gang sheets. Fill only the fields that apply to that type; leave the rest "".
+- One object per distinct product/line the customer wants. If no product/pricing was discussed, return "line_items": [].
+- Extract ONLY the CUSTOMER's own contact/address details — NEVER the shop's or agent's.
+- Numbers: digits only, no "$" or commas. Dates: YYYY-MM-DD (resolve relative dates against "Today's date").
+- grand_total = final agreed total if one was stated; discount / shipping_charges / rush only if actually quoted.
+- Output valid JSON only.`
+
+// Order Summary — poori chat padh kar customer ke LATEST order ki summary AI generate kare.
 // Optional { prompt } = custom instruction (agent likhe to usi hisaab se).
 app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
   if (!aiConfigured()) return res.status(400).json({ error: 'OpenAI not configured — set OPENAI_API_KEY' })
@@ -2539,8 +2583,16 @@ COVER (only what applies, in this order):
 
 Be thorough and specific using the chat's own details; use full sentences in "Conversation Notes" and short "Label: value" lines for the specifics.`
     const user = `${custom ? `Agent instruction (follow this): ${custom}\n\n` : ''}CONVERSATION:\n${transcript}`
-    const out = await chatText(sys, user, { tag: 'order-summary' })
-    res.json({ summary: out || '' })
+    // The human-readable summary and the structured quote fields are independent
+    // AI calls — run them together so the second one costs no extra wall-clock.
+    const today = new Date().toISOString().slice(0, 10)
+    const conv = findById('conversations', id)
+    const quoteUser = `Today's date: ${today}\nCustomer name: ${conv?.name || 'Unknown'}\nChannel: ${conv?.channel || ''}\n\nCONVERSATION:\n${transcript}`
+    const [out, quote] = await Promise.all([
+      chatText(sys, user, { tag: 'order-summary' }),
+      chatJSON(ORDER_QUOTE_SYSTEM, quoteUser, { tag: 'order-summary-quote' }).catch(() => null),
+    ])
+    res.json({ summary: out || '', quote: quote || null })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
 

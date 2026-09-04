@@ -592,11 +592,6 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
                       <td>{idx + 1}</td>
                       <td className="td-l" style={{ fontWeight: 500 }}>
                         <div>{item.description}</div>
-                        {(item.brand || item.model || item.catalog_sku) && (
-                          <div style={{ marginTop: 3, color: '#64748b', fontSize: 8.5, lineHeight: 1.45 }}>
-                            {[item.brand && `Brand: ${item.brand}`, item.model && `Style: ${item.model}`, item.catalog_sku && `SKU: ${item.catalog_sku}`].filter(Boolean).join(' · ')}
-                          </div>
-                        )}
                       </td>
                       <td>
                         <span className="color-dot" style={{ background: dotColor, border: isWhite ? '1.5px solid #d1d5db' : `1px solid ${dotColor}` }} />
