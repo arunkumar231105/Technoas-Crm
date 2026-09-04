@@ -48,7 +48,7 @@ const formatTransferSize = (width, height) =>
 // Payment-method values differ across forms (quotes store "Bank Transfer",
 // invoices use "bank_transfer"). Normalise known variants on convert; an unknown
 // value is returned unchanged so nothing is lost.
-const PM_KNOWN = ['cashapp', 'zelle', 'paypal', 'stripe', 'shopify', 'bank_transfer', 'cash', 'other']
+const PM_KNOWN = ['cashapp', 'zelle', 'paypal', 'stripe', 'shopify', 'bank_transfer', 'deposit', 'cash', 'other']
 const normalizePaymentMethod = (v) => {
   const raw = String(v ?? '').trim()
   if (!raw) return ''
@@ -111,7 +111,7 @@ export function PrintshopInvoiceForm({
   const [billingAddress, setBillingAddress] = useState('')
   const [shippingAddress, setShippingAddress] = useState('')
 
-  const [paymentTerms, setPaymentTerms] = useState('Due on Receipt')
+  const [paymentTerms, setPaymentTerms] = useState('Advance')
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [currency, setCurrency] = useState('USD - US Dollar')
   const [isPaid, setIsPaid] = useState(false)
@@ -714,7 +714,7 @@ export function PrintshopInvoiceForm({
                   if (val === 'Paid') { setIsPaid(true); setInvoiceStatus('Paid') }
                   else if (isPaid) { setIsPaid(false); setInvoiceStatus('Sent') }
                 }}>
-                  <option>Net 15</option><option>Net 30</option><option>Due on Receipt</option><option>Paid</option>
+                  <option>Advance</option><option>Net 15</option><option>Net 30</option><option>Due on Receipt</option><option>Paid</option>
                 </select>
               </div>
               <div className="ni-payment-field">
@@ -726,6 +726,7 @@ export function PrintshopInvoiceForm({
                   <option value="paypal">PayPal</option>
                   <option value="shopify">Shopify</option>
                   <option value="bank_transfer">Bank Transfer</option>
+                  <option value="deposit">Deposit</option>
                   <option value="cash">Cash</option>
                   <option value="other">Other</option>
                 </select>

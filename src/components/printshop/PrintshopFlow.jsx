@@ -136,21 +136,49 @@ const StatusChip = ({ status }) => (
  * screen inside `selector`, which is a preview rendered from what Printshop
  * stored, so what is sent is what Printshop holds.
  */
-async function sendDocumentToChat({ conversationId, selector, fileName, caption }) {
+async function captureCanvas(selector, scale = 1.6) {
   const node = document.querySelector(selector)
   if (!node) throw new Error('The preview is not open')
+  // Wait only as long as the images inside actually need — the logo and the QR
+  // codes — instead of a blind fixed delay, then one paint. This is what makes
+  // the capture both reliable and quick.
+  const imgs = [...node.querySelectorAll('img')]
+  await Promise.all(imgs.map((im) => im.complete
+    ? null
+    : new Promise((r) => { im.onload = im.onerror = r; setTimeout(r, 1200) })))
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
   const { default: html2canvas } = await import('html2canvas')
-  const canvas = await html2canvas(node, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false })
-  // The same endpoint the chat composer uses to send an image, so the document
-  // arrives in the conversation like any other attachment.
+  // scale 1.6 (not 2) is still crisp for a screenshot but noticeably faster to
+  // rasterise and much smaller to upload.
+  return html2canvas(node, { scale, backgroundColor: '#ffffff', useCORS: true, logging: false })
+}
+
+/**
+ * The document into the conversation, as the agent chose to send it — a picture
+ * or a PDF. Either way it is a snapshot of the preview, which is rendered from
+ * what Printshop stored, so what is sent is what Printshop holds.
+ */
+async function sendDocumentToChat({ conversationId, selector, baseName, caption, format = 'image' }) {
+  const canvas = await captureCanvas(selector)
+  let dataBase64, fileName, fileType
+  if (format === 'pdf') {
+    const { jsPDF } = await import('jspdf')
+    const iw = canvas.width, ih = canvas.height
+    const pdf = new jsPDF({ orientation: ih >= iw ? 'portrait' : 'landscape', unit: 'pt', format: 'a4' })
+    const pageW = pdf.internal.pageSize.getWidth(), pageH = pdf.internal.pageSize.getHeight()
+    // Fit the whole document onto one page, keeping its shape.
+    const ratio = Math.min(pageW / iw, pageH / ih)
+    const w = iw * ratio, h = ih * ratio
+    pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', (pageW - w) / 2, 0, w, h)
+    dataBase64 = pdf.output('datauristring')
+    fileName = `${baseName}.pdf`; fileType = 'application/pdf'
+  } else {
+    dataBase64 = canvas.toDataURL('image/png')
+    fileName = `${baseName}.png`; fileType = 'image/png'
+  }
   await api.post('/api/meta/send-file', {
-    conversationId,
-    fileName,
-    fileType: 'image/png',
-    dataBase64: canvas.toDataURL('image/png'),
-    text: caption,
-    clientTs: Date.now(),
-    clientId: `doc-${fileName}`,
+    conversationId, fileName, fileType, dataBase64, text: caption,
+    clientTs: Date.now(), clientId: `doc-${fileName}-${format}`,
   })
 }
 
@@ -174,9 +202,14 @@ function PreviewModal({ title, tabs, active, onTab, sending, onSend, onClose, ch
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <button onClick={onSend} disabled={sending}
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Send to chat:</span>
+            <button onClick={() => onSend('image')} disabled={sending}
               className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
-              {sending ? 'Sending…' : '➤ Send to Chat'}
+              {sending === 'image' ? 'Sending…' : '🖼 Image'}
+            </button>
+            <button onClick={() => onSend('pdf')} disabled={sending}
+              className="rounded-md bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700 disabled:opacity-50">
+              {sending === 'pdf' ? 'Sending…' : '📄 PDF'}
             </button>
             <button onClick={onClose} disabled={sending}
               className="rounded-md border border-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Close</button>
@@ -244,20 +277,25 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
   if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a quotation" /></div>
 
-  const sendToChat = async (quote) => {
-    setSending(true)
+  // Open the document so the agent can look at it and pick Image or PDF; the
+  // send itself happens from the preview's buttons.
+  const openForSend = async (quote) => {
+    try { setPreview(await printshop.quotations.get(quote.id)) }
+    catch (e) { notify?.(e?.message || 'The quotation could not be opened', 'error') }
+  }
+  const sendToChat = async (format) => {
+    if (!preview) return
+    setSending(format)
     try {
-      const full = await printshop.quotations.get(quote.id)
-      setPreview(full)
-      await new Promise((r) => setTimeout(r, 400))   // let the preview paint
+      const full = preview
       await sendDocumentToChat({
         conversationId,
         selector: '.ps-quote-print .page',
-        fileName: `${full.quote_number}.png`,
+        baseName: full.quote_number,
         caption: `Quotation ${full.quote_number}`,
+        format,
       })
-      // It has genuinely gone to the customer, so it is Sent — recorded in
-      // Printshop, by Printshop's own status rules.
+      // It has genuinely gone to the customer, so it is Sent — Printshop's rules.
       if (full.status === 'Draft') {
         try { await printshop.quotations.setStatus(full.id, 'Sent'); lead.reload() }
         catch (e) { notify?.(`Sent to the chat, but Printshop still shows it as Draft: ${e.message}`, 'error') }
@@ -305,7 +343,7 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
                     try { setPreview(await printshop.quotations.get(q.id)) }
                     catch (e) { notify?.(e?.message || 'Preview could not be loaded', 'error') }
                   }} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Preview</button>
-                  <button onClick={() => sendToChat(q)} disabled={sending}
+                  <button onClick={() => openForSend(q)} disabled={sending}
                     className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Send to Chat</button>
                   <button onClick={() => convertToInvoice(q)}
                     className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">
@@ -336,7 +374,7 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
             try { setPreview(await printshop.quotations.get(id)) }
             catch (e) { notify?.(e?.message || 'Preview could not be loaded', 'error') }
           }}
-          onSendToChat={sendToChat}
+          onSendToChat={openForSend}
         />
       )}
 
@@ -344,7 +382,7 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
         <PreviewModal
           title={`Quotation preview — ${preview.quote_number}`}
           sending={sending}
-          onSend={() => sendToChat(preview)}
+          onSend={sendToChat}
           onClose={() => setPreview(null)}>
           <QuotePreview quote={preview} notify={notify} />
         </PreviewModal>
@@ -375,29 +413,34 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
     } catch (e) { notify?.(e?.message || 'Invoice could not be loaded', 'error') }
   }
 
-  const sendToChat = async (invoice, kind = previewKind) => {
-    setSending(true)
+  // Open the invoice at a given layout so the agent can review it and pick
+  // Image or PDF; the send happens from the preview's buttons.
+  const openForSend = async (invoiceOrId, kind = 'long') => {
     try {
-      const full = invoice.items ? invoice : await printshop.invoices.get(invoice.id)
       setPreviewKind(kind)
-      setPreview(full)
-      await new Promise((r) => setTimeout(r, 500))   // let the preview paint
-      const isShort = kind === 'short'
+      setPreview(typeof invoiceOrId === 'string' ? await printshop.invoices.get(invoiceOrId) : invoiceOrId)
+    } catch (e) { notify?.(e?.message || 'Invoice could not be loaded', 'error') }
+  }
+  const sendToChat = async (format) => {
+    if (!preview) return
+    setSending(format)
+    try {
+      const full = preview
+      const isShort = previewKind === 'short'
       await sendDocumentToChat({
         conversationId,
         selector: isShort ? '.ps-invoice-receipt .receipt-wrap' : '.ps-invoice-print .page',
-        fileName: `${full.invoice_number}${isShort ? '-short' : ''}.png`,
+        baseName: `${full.invoice_number}${isShort ? '-short' : ''}`,
         caption: `Invoice ${full.invoice_number}`,
+        format,
       })
-      // It has genuinely reached the customer, so it is Sent — recorded in
-      // Printshop, by Printshop's own status rules. A settled invoice is left
-      // alone: Draft → Sent is the only move this makes.
+      // Genuinely reached the customer, so it is Sent — Printshop's rules. A
+      // settled invoice is left alone: Draft → Sent is the only move this makes.
       if (full.status === 'Draft') {
         try { await printshop.invoices.setStatus(full.id, 'Sent') }
         catch (e) { notify?.(`Sent to the chat, but Printshop still shows it as Draft: ${e.message}`, 'error') }
       }
-      // Mint the payment link now, so it is already waiting on the Payment tab —
-      // best-effort, never blocks the send.
+      // Mint the payment link now, so it is already waiting on the Payment tab.
       printshop.invoices.makePaymentLink(full.id).catch(() => {})
       lead.reload()
       notify?.(`Invoice ${full.invoice_number} sent to the chat`, 'success')
@@ -445,7 +488,7 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
                 <div className="ml-auto flex shrink-0 gap-1.5">
                   <button onClick={() => openPreview(inv.id, 'short')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Short</button>
                   <button onClick={() => openPreview(inv.id, 'long')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Long</button>
-                  <button onClick={() => sendToChat(inv, 'long')} disabled={sending}
+                  <button onClick={() => openForSend(inv, 'long')} disabled={sending}
                     className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
                 </div>
               </div>
@@ -480,7 +523,7 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
           active={previewKind}
           onTab={setPreviewKind}
           sending={sending}
-          onSend={() => sendToChat(preview, previewKind)}
+          onSend={sendToChat}
           onClose={() => setPreview(null)}>
           {previewKind === 'short'
             ? <InvoiceReceiptPreview invoice={preview} notify={notify} />
