@@ -659,3 +659,43 @@ export async function leadArtworkThumb(folder, file, { build = true } = {}) {
   laBuilding.set(key, p)
   try { return await p } finally { laBuilding.delete(key) }
 }
+
+// For one folder: find artworks in Artworks/ that don't yet have a THUMB in Thumbnails/,
+// and generate them (sequential, guarded). Called by the sweep and on panel open.
+async function generateMissingThumbs(folder) {
+  const arts = (await ncList(`${NC_ROOT}/${folder}/Artworks`)).filter((e) => !e.isDir && LA_IMG.test(e.name))
+  if (!arts.length) return
+  arts.sort((a, b) => (isFinalName(b.name) - isFinalName(a.name)) || a.name.localeCompare(b.name))  // finals first
+  const thumbs = new Set((await ncList(`${NC_ROOT}/${folder}/Thumbnails`)).map((e) => e.name))
+  const missing = arts.filter((a) => !thumbs.has(thumbNameOf(a.name))).map((a) => a.name)
+  if (missing.length) ensureThumbsInBackground(folder, missing)
+}
+
+// ── Auto-thumbnail sweep ─────────────────────────────────────────────────────
+// Finals ko team seedhe NextCloud (vault) me upload karti hai — CRM ko upload event
+// nahi milta. Isliye har ~10 min me `Leads 2.0` list karte hain; NextCloud parent
+// folder ka mtime bacche badalne par update karta hai, to sirf NAYE/CHANGED folders
+// ke Artworks scan karke missing THUMB auto-generate + save karte hain.
+const laFolderMtime = new Map()   // folder -> last-seen mtime
+let laSweepBaselined = false
+
+async function thumbnailSweep() {
+  if (!ncConfigured()) return
+  const folders = (await ncList(NC_ROOT)).filter((e) => e.isDir)
+  const changed = []
+  for (const f of folders) {
+    if (laFolderMtime.get(f.name) !== f.mtime) { changed.push(f.name); laFolderMtime.set(f.name, f.mtime) }
+  }
+  if (!laSweepBaselined) { laSweepBaselined = true; return }   // first run: baseline only (no mass scan)
+  for (const folder of changed) {
+    try { await generateMissingThumbs(folder) } catch { /* skip this folder */ }
+  }
+}
+
+export function startThumbnailSweep(intervalMs = 10 * 60 * 1000) {
+  if (!ncConfigured()) return
+  const run = () => thumbnailSweep().catch((e) => console.warn('[thumb-sweep]', e.message))
+  setTimeout(run, 60 * 1000)          // first pass ~1 min after boot (baseline)
+  setInterval(run, intervalMs)
+  console.log('🖼️ Thumbnail sweep started — new finals get a THUMB automatically')
+}

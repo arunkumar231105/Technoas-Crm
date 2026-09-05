@@ -56,7 +56,9 @@ export async function ncGet(remotePath, timeoutMs = 30000) {
   } catch { return null }
 }
 
-// WebDAV PROPFIND — ek folder ke andar ki files list karo (Depth 1). Returns [{name, size, isDir}].
+// WebDAV PROPFIND — ek folder ke andar ki files list karo (Depth 1).
+// Returns [{name, size, isDir, mtime}] (mtime = getlastmodified string; folder ka mtime
+// NextCloud bacche badalne par update karta hai — naye uploads detect karne ke liye).
 export async function ncList(remotePath) {
   try {
     const res = await req(davUrl(remotePath), { method: 'PROPFIND', headers: { Depth: '1' } }, 25000)
@@ -72,9 +74,10 @@ export async function ncList(remotePath) {
       const isDir = /<d:collection\s*\/?>/i.test(block)
       const name = path.replace(/\/+$/, '').split('/').pop()
       const size = +((/<d:getcontentlength>(\d+)<\/d:getcontentlength>/i.exec(block) || [])[1] || 0)
+      const mtime = (/<d:getlastmodified>([^<]+)<\/d:getlastmodified>/i.exec(block) || [])[1] || ''
       // skip the folder itself (its own href ends with the folder path)
       if (isDir && (path.replace(/\/+$/, '').endsWith(remotePath.replace(/\/+$/, '')))) continue
-      out.push({ name, size, isDir })
+      out.push({ name, size, isDir, mtime })
     }
     return out
   } catch { return [] }

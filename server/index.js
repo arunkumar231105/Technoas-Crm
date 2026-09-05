@@ -14,7 +14,7 @@ import { aiConfigured, anthropicConfigured, groqConfigured, aiModels, chatModels
 // Override with REPLY_MODEL in server/.env (e.g. groq/llama-3.3-70b-versatile).
 const REPLY_MODEL = () => process.env.REPLY_MODEL || (groqConfigured() ? 'groq/openai/gpt-oss-120b' : 'gpt-5.5')
 import { profileFromTranscript } from './build-profiles.js'
-import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb } from './artwork-capture.js'
+import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, startThumbnailSweep } from './artwork-capture.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
 import { listStyles, getStyle } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
@@ -3939,6 +3939,7 @@ app.listen(PORT, () => {
   startChatwootReconcile()     // Chatwoot: webhook ke gaps API se bharo (server-down safety)
   startInstagramPromote()      // Chatwoot IG messages ko CRM inbox conversations (ig:) me laao
   startDecoinksEventBridge()   // decoinks_db ke naye artworks -> Task Management ARTWORK_CREATED event
+  startThumbnailSweep()        // naye finals (NextCloud pe upload) ka THUMB apne aap ban jaye
   setTimeout(backfillDirTs, 15000)   // data load hone ke baad last_out_ts/last_in_ts bhar do
 })
 
