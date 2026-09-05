@@ -599,19 +599,32 @@ export async function leadArtworks(convRef) {
   return { folder, artworks: imgs.map((e) => ({ name: e.name, size: e.size, final: isFinalName(e.name), artwork_no: e.name.replace(/\.[^.]+$/, '') })) }
 }
 
-// A ~360px JPEG thumbnail for one artwork file (cached in memory).
+// A ~360px JPEG thumbnail for one artwork file. The thumbnail is SAVED as a real
+// file at <folder>/Thumbnails/<base>-THUMB.jpg (base = the artwork name without
+// its extension). Once saved, it is served straight from there (small file — the
+// heavy original download is skipped). In-memory cache sits in front of both.
 export async function leadArtworkThumb(folder, file) {
   if (!ncConfigured() || !safeSeg(folder) || !safeSeg(file)) return null
   const key = `${folder}|${file}`
   const c = laThumbCache.get(key)
   if (c && Date.now() - c.at < LA_TTL) { laThumbCache.delete(key); laThumbCache.set(key, c); return c.buf }
-  const bytes = await ncGet(`${NC_ROOT}/${folder}/Artworks/${file}`)
+
+  const thumbName = `${file.replace(/\.[^.]+$/, '')}-THUMB.jpg`
+  const thumbPath = ncRemotePath(folder, 'Thumbnails', thumbName)
+  const existing = await ncGet(thumbPath)              // already generated? serve it (fast)
+  if (existing) { laThumbCache.set(key, { buf: existing, at: Date.now() }); return existing }
+
+  const bytes = await ncGet(ncRemotePath(folder, 'Artworks', file))   // first time — build from original
   if (!bytes) return null
   let buf
   try {
     buf = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
       .resize(360, 360, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer()
   } catch { return null }
+  try {                                                // save the THUMB file (best-effort)
+    await ncEnsureFolder([...NC_ROOT.split('/').filter(Boolean), folder, 'Thumbnails'])
+    await ncPut(thumbPath, buf)
+  } catch { /* couldn't persist — memory cache still serves this session */ }
   laThumbCache.set(key, { buf, at: Date.now() })
   while (laThumbCache.size > LA_MAX) laThumbCache.delete(laThumbCache.keys().next().value)
   return buf

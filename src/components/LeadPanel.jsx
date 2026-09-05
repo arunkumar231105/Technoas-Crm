@@ -1051,18 +1051,18 @@ function DocPreview({ html, title, onClose }) {
 export const ART_DRAG_MIME = 'application/x-decoinks-artwork'
 function ArtGrid({ rows, thumbUrl, onDragStart, onPick }) {
   return (
-    <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(130px,1fr))]">
+    <div className="grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(104px,1fr))]">
       {rows.map((a) => (
-        <div key={a.name} draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
+        <figure key={a.name} draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
           title={`${a.artwork_no} — drag onto the Sales Order, or click to add`}
-          className="group cursor-grab overflow-hidden rounded-lg border border-slate-200 bg-slate-50 transition hover:border-fuchsia-300 hover:shadow active:cursor-grabbing">
-          <div className="relative aspect-square bg-slate-100">
+          className="group m-0 cursor-grab active:cursor-grabbing">
+          <div className="relative aspect-square overflow-hidden rounded-md bg-slate-100 ring-1 ring-slate-200 transition group-hover:ring-2 group-hover:ring-fuchsia-400">
             <img src={thumbUrl(a)} alt={a.artwork_no} loading="lazy" draggable={false}
               className="absolute inset-0 h-full w-full object-contain" />
             {a.final && <span className="absolute left-1 top-1 rounded bg-emerald-500/90 px-1 text-[8px] font-bold text-white">FINAL</span>}
           </div>
-          <div className="truncate px-1.5 py-1 text-[10px] font-semibold text-slate-600">{a.artwork_no}</div>
-        </div>
+          <figcaption className="mt-0.5 truncate text-[9px] font-medium text-slate-500">{a.artwork_no}</figcaption>
+        </figure>
       ))}
     </div>
   )
