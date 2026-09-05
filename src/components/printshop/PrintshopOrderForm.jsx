@@ -109,7 +109,7 @@ const normalizePaymentMethod = (v) => {
 
 const addrLine = (a) => a ? [a.line1, a.line2, a.city, a.state, a.zipcode, a.country].map((v) => String(v ?? '').trim()).filter(Boolean).join(', ') : ''
 
-export function PrintshopOrderForm({ conversationId, customer, agentName, invoice, quote, onSaved, onCancel, notify }) {
+export function PrintshopOrderForm({ conversationId, customer, agentName, invoice, quote, onSaved, onCancel, notify, seedArtworks, seedNonce }) {
   // Header
   const [orderType, setOrderType] = useState('apparel')
   const [orderDate, setOrderDate] = useState(todayISO())
@@ -292,6 +292,32 @@ export function PrintshopOrderForm({ conversationId, customer, agentName, invoic
   const updateDtf = (id, p) => setDtf((prev) => prev.map((r) => r.id === id ? { ...r, ...p } : r))
   const removeDtf = (id) => setDtf((prev) => prev.filter((r) => r.id !== id))
   const addDtf = () => setDtf((prev) => [...prev, { id: uid(), artworkNo: `AW-TF-${String(prev.length + 1).padStart(3, '0')}`, width: '', height: '', qty: 1, unitPrice: 0 }])
+
+  // Artwork(s) dragged/clicked in from the Lead Details "Artwork" panel become DTF
+  // lines. First drop switches the order type to DTF and clears the empty starter
+  // row; the CRM thumbnail shows instantly, then a stable copy is uploaded to
+  // Printshop (the CRM URL is token-auth'd + temporary) and swapped in.
+  useEffect(() => {
+    if (!seedArtworks?.length) return
+    setOrderType('dtf')
+    const newRows = seedArtworks.map((a) => ({ id: uid(), artworkNo: a?.artwork_no || '', width: '', height: '', qty: 1, unitPrice: 0, frontImage: a?.thumbUrl || null }))
+    setDtf((prev) => {
+      const starter = prev.length === 1 && !String(prev[0].artworkNo).trim() && !prev[0].frontImage && !(Number(prev[0].width) > 0)
+      const base = starter ? [] : prev
+      const rows = newRows.map((r, i) => ({ ...r, artworkNo: r.artworkNo || `AW-TF-${String(base.length + i + 1).padStart(3, '0')}` }))
+      return [...base, ...rows]
+    })
+    newRows.forEach(async (r, i) => {
+      const a = seedArtworks[i]
+      if (!a?.thumbUrl) return
+      try {
+        const blob = await (await fetch(a.thumbUrl)).blob()
+        const dataUrl = await new Promise((res, rej) => { const rd = new FileReader(); rd.onload = () => res(rd.result); rd.onerror = rej; rd.readAsDataURL(blob) })
+        const { url } = await printshop.uploadImage(dataUrl, `${a.artwork_no || 'artwork'}.jpg`)
+        if (url) updateDtf(r.id, { frontImage: url })
+      } catch { /* keep the CRM thumbnail for this session */ }
+    })
+  }, [seedNonce])  // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ── Totals ── */
   const itemsTotal = useMemo(() => {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../lib/api.js'
+import { api, getToken } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
 import { useToast } from './ToastContext.jsx'
@@ -1045,6 +1045,86 @@ function DocPreview({ html, title, onClose }) {
   )
 }
 
+// ── Artwork side-panel — a customer's FINAL artworks from NextCloud. Drag one
+// onto the Sales Order to add a DTF line (or click it). Thumbnails come from the
+// backend (NextCloud file → sharp JPEG); finals are the *-FNLA / *-FINAL files.
+export const ART_DRAG_MIME = 'application/x-decoinks-artwork'
+function ArtGrid({ rows, thumbUrl, onDragStart, onPick }) {
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      {rows.map((a) => (
+        <div key={a.name} draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
+          title={`${a.artwork_no} — drag onto the Sales Order, or click to add`}
+          className="group cursor-grab overflow-hidden rounded-lg border border-slate-200 bg-slate-50 transition hover:border-fuchsia-300 hover:shadow active:cursor-grabbing">
+          <div className="relative aspect-square bg-slate-100">
+            <img src={thumbUrl(a)} alt={a.artwork_no} loading="lazy" draggable={false}
+              className="absolute inset-0 h-full w-full object-contain" />
+            {a.final && <span className="absolute left-1 top-1 rounded bg-emerald-500/90 px-1 text-[8px] font-bold text-white">FINAL</span>}
+          </div>
+          <div className="truncate px-1.5 py-1 text-[10px] font-semibold text-slate-600">{a.artwork_no}</div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function ArtworkPanel({ cid, name, onClose, onPick, onDragArt }) {
+  const [state, setState] = useState({ loading: true, folder: null, artworks: [], reason: '' })
+  useEffect(() => {
+    let live = true
+    setState({ loading: true, folder: null, artworks: [], reason: '' })
+    api.get(`/api/lead-artworks/${encodeURIComponent(cid)}`)
+      .then((r) => { if (live) setState({ loading: false, folder: r.folder, artworks: r.artworks || [], reason: r.reason || '' }) })
+      .catch((e) => { if (live) setState({ loading: false, folder: null, artworks: [], reason: e?.message || 'Could not load artworks' }) })
+    return () => { live = false }
+  }, [cid])
+
+  const thumbUrl = (a) => `/api/lead-artwork-thumb?folder=${encodeURIComponent(state.folder || '')}&file=${encodeURIComponent(a.name)}&t=${encodeURIComponent(getToken() || '')}`
+  const payload = (a) => ({ artwork_no: a.artwork_no, name: a.name, folder: state.folder, thumbUrl: thumbUrl(a) })
+
+  const onDragStart = (e, a) => {
+    e.dataTransfer.setData(ART_DRAG_MIME, JSON.stringify(payload(a)))
+    e.dataTransfer.effectAllowed = 'copy'
+    setTimeout(() => onDragArt?.(), 0)   // begin drag, THEN switch tab + hide the panel
+  }
+
+  const finals = state.artworks.filter((a) => a.final)
+  const others = state.artworks.filter((a) => !a.final)
+
+  return (
+    <div className="absolute inset-0 z-40 flex flex-col bg-white">
+      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+        <div className="flex items-center gap-2">
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-gradient-to-br from-fuchsia-500 to-pink-600 text-white">🎨</span>
+          <div>
+            <h3 className="text-sm font-bold leading-4">Final Artworks</h3>
+            <div className="text-[10px] text-slate-500">{name || 'Customer'}{state.folder ? ` · ${state.folder}` : ''}</div>
+          </div>
+        </div>
+        <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100" aria-label="Close">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+        </button>
+      </div>
+      <div className="border-b border-slate-100 bg-fuchsia-50/60 px-4 py-1.5 text-[11px] text-fuchsia-700">
+        Drag an artwork onto the <strong>Sales Order</strong> to add a DTF line — or click one.
+      </div>
+      <div className="nice-scroll flex-1 overflow-y-auto p-3">
+        {state.loading && <div className="py-10 text-center text-[12px] text-slate-400">Loading artworks…</div>}
+        {!state.loading && !state.artworks.length && (
+          <div className="py-10 text-center text-[12px] text-slate-400">No final artworks found{state.reason ? ` — ${state.reason}` : ''}.</div>
+        )}
+        {!state.loading && !!state.artworks.length && (<>
+          {!!finals.length && <ArtGrid rows={finals} thumbUrl={thumbUrl} onDragStart={onDragStart} onPick={(a) => onPick?.(payload(a))} />}
+          {!!others.length && (<>
+            <div className="mb-1.5 mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400">Other artworks</div>
+            <ArtGrid rows={others} thumbUrl={thumbUrl} onDragStart={onDragStart} onPick={(a) => onPick?.(payload(a))} />
+          </>)}
+        </>)}
+      </div>
+    </div>
+  )
+}
+
 // derived "missing / blocking" for the bottom strip
 // The strip along the bottom. Product type, Quantity and Artwork used to be
 // listed here and to link to the Product & Artwork tab; that tab is gone and the
@@ -1065,6 +1145,14 @@ export default function LeadPanel({ conv, onClose }) {
   const [fs, setFs] = useState({})            // per-field: idle|saving|ok|err
   const [score, setScore] = useState(null)
   const [wide, setWide] = useState(false)
+  const [showArt, setShowArt] = useState(false)   // Artwork side-panel open?
+  const [artSeed, setArtSeed] = useState(null)     // { arts:[...], nonce } — click-to-add path to the Sales Order
+  // Add a final artwork to the Sales Order: switch to that tab, close the panel,
+  // and hand the line to PrintshopSalesOrderTab (which opens/append the DTF row).
+  const addArtworkToOrder = (art) => {
+    setArtSeed((p) => ({ arts: [art], nonce: (p?.nonce || 0) + 1 }))
+    setTab('order'); setShowArt(false)
+  }
   const [extracting, setExtracting] = useState(false)
   const [savingAll, setSavingAll] = useState(false)
   const [err, setErr] = useState('')
@@ -1371,7 +1459,7 @@ export default function LeadPanel({ conv, onClose }) {
 
   const shell = wide
     ? 'fixed inset-0 z-40 flex flex-col bg-white'
-    : 'flex h-full flex-col overflow-hidden border-l border-slate-200 bg-white'
+    : 'relative flex h-full flex-col overflow-hidden border-l border-slate-200 bg-white'
 
   return (
     <aside id="ai-panel" className={shell}>
@@ -1391,6 +1479,10 @@ export default function LeadPanel({ conv, onClose }) {
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.36 2 2 6.13 2 11.7c0 2.91 1.19 5.44 3.14 7.17.16.14.26.35.27.57l.05 1.78c.02.57.6.94 1.12.71l1.99-.88c.17-.07.35-.09.53-.04.91.25 1.88.38 2.8.38 5.64 0 10-4.13 10-9.7C22 6.13 17.64 2 12 2zm6 7.46l-2.94 4.66c-.47.74-1.47.93-2.18.41l-2.34-1.75a.6.6 0 0 0-.72 0l-3.16 2.4c-.42.32-.97-.18-.69-.63l2.94-4.66c.47-.74 1.47-.93 2.18-.41l2.34 1.75c.21.16.51.16.72 0l3.16-2.4c.42-.32.97.18.69.63z"/></svg>
             </button>
           )}
+          <button onClick={() => setShowArt((v) => !v)} disabled={!cid} title="Customer's final artworks — drag onto the Sales Order"
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50 ${showArt ? 'bg-fuchsia-600 text-white hover:bg-fuchsia-700' : 'bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100'}`}>
+            🎨 Artwork
+          </button>
           <button onClick={runExtract} disabled={extracting || !cid} title="Re-extract from chat"
             className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
             {extracting ? 'Extracting…' : '✨ Extract'}
@@ -1610,7 +1702,7 @@ export default function LeadPanel({ conv, onClose }) {
             Convert an invoice to a sales order (or start one), upload the
             artwork, review the order, and send it to the chat. */}
         {tab === 'order' && (
-          <PrintshopSalesOrderTab conversationId={cid} lead={psLead} notify={toast}
+          <PrintshopSalesOrderTab conversationId={cid} lead={psLead} notify={toast} artworkSeed={artSeed}
             onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
         )}
       </div>
@@ -1639,6 +1731,12 @@ export default function LeadPanel({ conv, onClose }) {
       </div>
 
       {preview && <DocPreview html={preview.html} title={preview.title} onClose={() => setPreview(null)} />}
+
+      {/* Artwork side-panel — the customer's final artworks, drag onto the Sales Order. */}
+      {showArt && cid && (
+        <ArtworkPanel cid={cid} name={conv?.name} onClose={() => setShowArt(false)}
+          onPick={addArtworkToOrder} onDragArt={() => { setTab('order'); setShowArt(false) }} />
+      )}
     </aside>
   )
 }

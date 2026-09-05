@@ -14,7 +14,7 @@ import { aiConfigured, anthropicConfigured, groqConfigured, aiModels, chatModels
 // Override with REPLY_MODEL in server/.env (e.g. groq/llama-3.3-70b-versatile).
 const REPLY_MODEL = () => process.env.REPLY_MODEL || (groqConfigured() ? 'groq/openai/gpt-oss-120b' : 'gpt-5.5')
 import { profileFromTranscript } from './build-profiles.js'
-import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier } from './artwork-capture.js'
+import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb } from './artwork-capture.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
 import { listStyles, getStyle } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
@@ -3763,6 +3763,20 @@ app.get('/api/artworks', authRequired, async (req, res) => {
       conversation_id: req.query.conversation_id, folder: req.query.folder, limit: req.query.limit,
     })
     res.json(rows)
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+
+// Lead Artwork panel: a customer's FINAL artworks from NextCloud (for drag-drop into Sales Order).
+app.get('/api/lead-artworks/:cid', authRequired, async (req, res) => {
+  try { res.json(await leadArtworks(req.params.cid)) }
+  catch (e) { res.status(500).json({ error: e.message }) }
+})
+// Thumbnail for one artwork file (authImg — a browser <img> can't send a header).
+app.get('/api/lead-artwork-thumb', authImg, async (req, res) => {
+  try {
+    const buf = await leadArtworkThumb(String(req.query.folder || ''), String(req.query.file || ''))
+    if (!buf) return res.status(404).end()
+    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=600'); res.end(buf)
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 const MIME_BY_EXT = {

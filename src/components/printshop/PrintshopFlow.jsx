@@ -27,6 +27,10 @@ import { OrderPreview } from './OrderPreview.jsx'
 import { PrintshopOrderForm } from './PrintshopOrderForm.jsx'
 import '../../styles/printshop-forms.css'
 
+// Drag payload type for artworks dragged from the Lead Details "Artwork" panel
+// (must match ART_DRAG_MIME in LeadPanel.jsx).
+const ART_DRAG_MIME = 'application/x-decoinks-artwork'
+
 const money = (n, cur = 'USD') => {
   const v = Number(n ?? 0) || 0
   try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur }).format(v) }
@@ -812,12 +816,15 @@ function OpenOrderView({ order, notify, onArtworkChanged, onPreview }) {
   )
 }
 
-export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
+export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify, artworkSeed }) {
   const [openOrder, setOpenOrder] = useState(null)   // the order being worked on (full getById)
   const [preview, setPreview] = useState(null)
   const [sending, setSending] = useState(false)
   // Writing a new order directly (no invoice behind it).
   const [composing, setComposing] = useState(false)
+  // Artworks dragged/clicked from the Lead Details "Artwork" panel → seed DTF lines.
+  const [dtfSeed, setDtfSeed] = useState(null)   // { arts:[...], nonce }
+  const [dropHint, setDropHint] = useState(false)
   // Converting an invoice: the order FORM, pre-filled from that invoice + its
   // quotation, so the agent reviews it and saves.
   const convertInvoice = lead.convertInvoice
@@ -855,6 +862,26 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
     return () => { live = false }
   }, [convertInvoice, existingForInvoice?.id])
 
+  // Seed DTF lines from a dragged/clicked artwork: open the compose form (unless an
+  // invoice is being converted — that form is already up) and hand the line to it.
+  const applyArtworks = useCallback((arts) => {
+    if (!arts?.length) return
+    setDtfSeed((p) => ({ arts, nonce: (p?.nonce || 0) + 1 }))
+    if (!convertInvoice) { setOpenOrder(null); setComposing(true) }
+  }, [convertInvoice])
+  // Click-to-add path from the Artwork panel (a bumped nonce = one new artwork).
+  useEffect(() => { if (artworkSeed?.nonce) applyArtworks(artworkSeed.arts) }, [artworkSeed?.nonce])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onArtDragOver = (e) => {
+    if (!e.dataTransfer.types.includes(ART_DRAG_MIME)) return
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!dropHint) setDropHint(true)
+  }
+  const onArtDrop = (e) => {
+    if (!e.dataTransfer.types.includes(ART_DRAG_MIME)) return
+    e.preventDefault(); setDropHint(false)
+    try { applyArtworks([JSON.parse(e.dataTransfer.getData(ART_DRAG_MIME))]) } catch { /* bad payload — ignore */ }
+  }
+
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
   if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a sales order" /></div>
@@ -891,7 +918,13 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
   const closeForm = () => { setOpenOrder(null); lead.setOrderFromInvoice(null); lead.setConvertInvoice(null); setComposing(false) }
 
   return (
-    <div className="ps-embed-shell">
+    <div className={`ps-embed-shell${dropHint ? ' relative rounded-lg outline-dashed outline-2 outline-fuchsia-400' : ''}`}
+      onDragOver={onArtDragOver} onDragLeave={(e) => { if (e.currentTarget === e.target) setDropHint(false) }} onDrop={onArtDrop}>
+      {dropHint && (
+        <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-lg bg-fuchsia-50/70">
+          <span className="rounded-full bg-fuchsia-600 px-3 py-1.5 text-[12px] font-bold text-white shadow">Drop to add a DTF line 🎨</span>
+        </div>
+      )}
       {/* Every sales order this customer has. */}
       <div className="mb-4 rounded-lg border border-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
@@ -944,6 +977,8 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
           agentName={lead.agent?.name || ''}
           invoice={convertInvoice || null}
           quote={convertInvoice ? convertQuote : null}
+          seedArtworks={dtfSeed?.arts}
+          seedNonce={dtfSeed?.nonce}
           notify={notify}
           onCancel={closeForm}
           onSaved={async (order) => {

@@ -55,6 +55,30 @@ export async function ncGet(remotePath) {
   } catch { return null }
 }
 
+// WebDAV PROPFIND — ek folder ke andar ki files list karo (Depth 1). Returns [{name, size, isDir}].
+export async function ncList(remotePath) {
+  try {
+    const res = await req(davUrl(remotePath), { method: 'PROPFIND', headers: { Depth: '1' } }, 25000)
+    if (!res.ok && res.status !== 207) return []
+    const xml = await res.text()
+    const base = davUrl(remotePath).replace(/\/+$/, '')
+    const out = []
+    for (const m of xml.matchAll(/<d:response>([\s\S]*?)<\/d:response>/gi)) {
+      const block = m[1]
+      const href = (/<d:href>([^<]+)<\/d:href>/i.exec(block) || [])[1]
+      if (!href) continue
+      const path = decodeURIComponent(href)
+      const isDir = /<d:collection\s*\/?>/i.test(block)
+      const name = path.replace(/\/+$/, '').split('/').pop()
+      const size = +((/<d:getcontentlength>(\d+)<\/d:getcontentlength>/i.exec(block) || [])[1] || 0)
+      // skip the folder itself (its own href ends with the folder path)
+      if (isDir && (path.replace(/\/+$/, '').endsWith(remotePath.replace(/\/+$/, '')))) continue
+      out.push({ name, size, isDir })
+    }
+    return out
+  } catch { return [] }
+}
+
 // WebDAV MOVE — file ko NextCloud ke andar ek jagah se doosri jagah le jao (overwrite ok).
 // Destination header ko FULL url chahiye. Target ka parent folder pehle se hona chahiye.
 export async function ncMove(fromPath, toPath) {

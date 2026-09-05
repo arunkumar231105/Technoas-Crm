@@ -5,7 +5,8 @@
 // Local disk par koi copy nahi.
 import pg from 'pg'
 import { createHash } from 'node:crypto'
-import { ncConfigured, ncUploadAndShare, ncShareLink, ncRemotePath, ncEnsureCustomerFolders, ncEnsureFolder, ncGet, ncPut, ncMove, NC_ROOT } from './nextcloud.js'
+import sharp from 'sharp'
+import { ncConfigured, ncUploadAndShare, ncShareLink, ncRemotePath, ncEnsureCustomerFolders, ncEnsureFolder, ncGet, ncList, ncPut, ncMove, NC_ROOT } from './nextcloud.js'
 import { classifyImage } from './artwork-classify.js'
 
 // Client ke bheje (SRC) images ka NextCloud auto-upload DEFAULT band hai — pehle sab
@@ -577,4 +578,41 @@ export async function classifyNewArtworks(notify, limit = 8) {
 export function startAutoClassifier(notify, intervalMs = 45 * 1000) {
   setInterval(() => classifyNewArtworks(notify).catch((e) => console.warn('[auto-classify]', e.message)), intervalMs)
   console.log('🎨 Artwork auto-classifier started (free/local — SRC/DOCS/REF suggest + learn)')
+}
+
+// ── Lead Artwork panel — a customer's FINAL artworks from NextCloud + thumbnails ──
+const LA_IMG = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i
+const isFinalName = (n) => /fnla|final|fnl|cmb/i.test(n)
+const laThumbCache = new Map()   // folder|file -> { buf, at }
+const LA_TTL = 15 * 60 * 1000, LA_MAX = 200
+const safeSeg = (s) => !!s && !/[\\/]|\.\./.test(s)
+
+// List a customer's final artworks (NextCloud Leads 2.0/<folder>/Artworks). Finals (FNLA) first.
+export async function leadArtworks(convRef) {
+  if (!ncConfigured()) return { folder: null, artworks: [], reason: 'nextcloud not configured' }
+  const ctx = await resolveContext(convRef)
+  const folder = (ctx && (ctx.customer_id || ctx.full_name)) ? await folderForCustomer(ctx.customer_id, ctx.full_name) : null
+  if (!folder) return { folder: null, artworks: [], reason: 'no client folder' }
+  const entries = await ncList(`${NC_ROOT}/${folder}/Artworks`)
+  const imgs = entries.filter((e) => !e.isDir && LA_IMG.test(e.name))
+  imgs.sort((a, b) => (isFinalName(b.name) - isFinalName(a.name)) || a.name.localeCompare(b.name))
+  return { folder, artworks: imgs.map((e) => ({ name: e.name, size: e.size, final: isFinalName(e.name), artwork_no: e.name.replace(/\.[^.]+$/, '') })) }
+}
+
+// A ~360px JPEG thumbnail for one artwork file (cached in memory).
+export async function leadArtworkThumb(folder, file) {
+  if (!ncConfigured() || !safeSeg(folder) || !safeSeg(file)) return null
+  const key = `${folder}|${file}`
+  const c = laThumbCache.get(key)
+  if (c && Date.now() - c.at < LA_TTL) { laThumbCache.delete(key); laThumbCache.set(key, c); return c.buf }
+  const bytes = await ncGet(`${NC_ROOT}/${folder}/Artworks/${file}`)
+  if (!bytes) return null
+  let buf
+  try {
+    buf = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
+      .resize(360, 360, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer()
+  } catch { return null }
+  laThumbCache.set(key, { buf, at: Date.now() })
+  while (laThumbCache.size > LA_MAX) laThumbCache.delete(laThumbCache.keys().next().value)
+  return buf
 }
