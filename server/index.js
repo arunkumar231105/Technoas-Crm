@@ -10,6 +10,7 @@ import { ManyChatClient } from './manychat.js'
 import { MetaClient } from './meta.js'
 import { QdrantClient, qdrantConfigured } from './qdrant.js'
 import { aiConfigured, anthropicConfigured, groqConfigured, aiModels, chatModels, providerOf, embed, chatJSON, chatText, chatMessages, getUsageStats } from './ai.js'
+import { ORDER_SUMMARY_SYSTEM } from './order-summary-prompt.js'
 // Model used for AI-generated customer replies. Groq (fast+cheap) if configured, else gpt-5.5.
 // Override with REPLY_MODEL in server/.env (e.g. groq/llama-3.3-70b-versatile).
 const REPLY_MODEL = () => process.env.REPLY_MODEL || (groqConfigured() ? 'groq/openai/gpt-oss-120b' : 'gpt-5.5')
@@ -2521,31 +2522,12 @@ app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
     const full = msgs.map((m) => `${m.dir === 'in' ? 'Customer' : 'Agent'}: ${m.text}`).join('\n')
     const transcript = full.length > 60000 ? full.slice(-60000) : full
     const custom = String(req.body?.prompt || '').trim()
-    const sys = `You are a print-shop (custom apparel / DTF printing) CRM assistant. Read the ENTIRE conversation and write a DETAILED, well-organised summary of the customer's LATEST / most-recent order.
-
-STRICT RULES:
-- Use ONLY facts stated in the chat. Never invent quantities, prices, sizes, dates, colours, or artwork. If a detail is not mentioned, write "Not specified".
-- Do NOT use Markdown or any symbols for formatting — no asterisks (** or *), no hashes (#), no bold markers. Plain text only.
-- Format: start with a one-line "Overview:" of what the customer wants. Then one detail per line as "Label: value". For lists (like sizes) put each item on its own line starting with "- ".
-
-COVER (only what applies, in this order):
-- Overview: one line summarising the order.
-- Product / Item
-- Total Quantity
-- Size Breakdown (each size and its quantity on its own "- " line)
-- Colour(s)
-- Print Location(s) & Artwork details (what design, where, any approval status mentioned)
-- Pricing: unit price, total, shipping, and any discount or price negotiation that took place
-- Payment Status (paid / pending, and method if mentioned)
-- Delivery / Shipping Address
-- Deadline / Needed-by date
-- Special Instructions
-- Conversation Notes: 2-4 lines — what the customer asked for, any open questions, the current stage, and what the agent should do next.
-
-Be thorough and specific using the chat's own details; use full sentences in "Conversation Notes" and short "Label: value" lines for the specifics.`
-    const user = `${custom ? `Agent instruction (follow this): ${custom}\n\n` : ''}CONVERSATION:\n${transcript}`
-    const out = await chatText(sys, user, { tag: 'order-summary' })
-    res.json({ summary: out || '' })
+    const custName = getAll('conversations').find((c) => String(c.id) === String(id))?.name || ''
+    const user = `${custom ? `Agent instruction (follow this): ${custom}\n\n` : ''}Customer Name: ${custName || 'Customer'}\n\nCONVERSATION:\n${transcript}`
+    // gpt-4o-mini is too weak for this conditional workflow (it re-asked for a ZIP that
+    // was already given and dropped the closing line) — use the stronger reply model.
+    const out = await chatJSON(ORDER_SUMMARY_SYSTEM, user, { tag: 'order-summary', model: REPLY_MODEL() })
+    res.json({ summary: String(out?.message || '').trim(), quote_validation: out?.quote_validation || null })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
 
