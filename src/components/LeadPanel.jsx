@@ -1077,13 +1077,13 @@ function ArtGrid({ rows, thumbUrl, onDragStart, onPick }) {
     <div className="grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(104px,1fr))]">
       {rows.map((a) => (
         <figure key={a.name} draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
-          title={`${a.artwork_no}  ·  showing ${a.thumb_name || `${a.artwork_no}-THUMB.jpg`}\nDrag onto the Sales Order, or click to add`}
+          title={`${a.artwork_no}${a.thumb_name ? `  ·  showing ${a.thumb_name}` : ''}\nDrag onto the Sales Order, or click to add`}
           className="group relative m-0 cursor-grab active:cursor-grabbing">
           <Thumb url={thumbUrl(a)} alt={a.artwork_no} />
           {a.final && <span className="pointer-events-none absolute left-1 top-1 z-10 rounded bg-emerald-500/90 px-1 text-[8px] font-bold text-white">FINAL</span>}
           {/* The file actually being shown is the saved thumbnail, so name it that way. */}
           <figcaption className="mt-0.5 truncate text-[9px] font-medium text-slate-500">
-            {(a.thumb_name || `${a.artwork_no}-THUMB.jpg`).replace(/\.[^.]+$/, '')}
+            {(a.thumb_name || a.artwork_no).replace(/\.[^.]+$/, '')}
           </figcaption>
         </figure>
       ))}

@@ -586,7 +586,17 @@ const isFinalName = (n) => /fnla|final|fnl|cmb/i.test(n)
 const laThumbCache = new Map()   // folder|file -> { buf, at }
 const LA_TTL = 15 * 60 * 1000, LA_MAX = 200
 const safeSeg = (s) => !!s && !/[\\/]|\.\./.test(s)
-const thumbNameOf = (file) => `${file.replace(/\.[^.]+$/, '')}-THUMB.jpg`
+// Thumbnail ka naam artwork ke type-suffix ki JAGAH lagta hai (routing wali convention):
+//   AW-BW01-0001-FNLA.png     -> AW-BW01-0001-THUMB.jpg
+//   AW-BWY01-0001-SRC.jpg     -> AW-BWY01-0001-THUMB.jpg
+// NextCloud ka duplicate marker " (1)" bacha rehta hai warna do artwork ek hi THUMB par
+// aa kar ek doosre ko overwrite kar dete.
+const THUMB_SUFFIX_RE = /^(.*?)-(?:SRC|OUT|CMB|REF|DOCS?|FNLA?|FINAL)(\s*\(\d+\))?$/i
+const thumbNameOf = (file) => {
+  const base = file.replace(/\.[^.]+$/, '')
+  const m = THUMB_SUFFIX_RE.exec(base)
+  return `${m ? m[1] + (m[2] || '') : base}-THUMB.jpg`
+}
 const laBuilding = new Map()      // folder|file -> Promise (dedupe concurrent builds)
 const laGenFolders = new Set()    // folders whose thumbs are being generated in the background
 
