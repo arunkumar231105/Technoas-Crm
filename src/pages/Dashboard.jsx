@@ -2414,10 +2414,13 @@ function FilesTab({ conv }) {
     const picks = files.filter((f) => sel.has(f.artwork_no))
     if (!picks.length) return
     setBulkBusy(true)
-    let ok = 0, fail = 0
-    for (const f of picks) { try { await applyRoute(f, bucket); ok++ } catch { fail++ } }
+    let ok = 0, fail = 0, why = ''
+    for (const f of picks) {
+      try { await applyRoute(f, bucket); ok++ }
+      catch (e) { fail++; if (!why) why = e?.message || 'unknown error' }   // pehli asli wajah dikhao
+    }
     setBulkBusy(false); clearSel()
-    toast(`${ok} filed to ${bucket}${fail ? ` · ${fail} failed` : ''}`, fail ? 'error' : 'success')
+    toast(`${ok} filed to ${bucket}${fail ? ` · ${fail} failed — ${why}` : ''}`, fail ? 'error' : 'success')
   }
 
   const routed = files.filter((f) => f.bucket).length

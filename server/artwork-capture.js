@@ -6,7 +6,7 @@
 import pg from 'pg'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
-import { ncConfigured, ncUploadAndShare, ncShareLink, ncRemotePath, ncEnsureCustomerFolders, ncEnsureFolder, ncGet, ncList, ncPut, ncMove, NC_ROOT } from './nextcloud.js'
+import { ncConfigured, ncUploadAndShare, ncShareLink, ncRemotePath, ncEnsureCustomerFolders, ncEnsureFolder, ncGet, ncList, ncPut, ncMove, ncExists, NC_ROOT } from './nextcloud.js'
 import { classifyImage } from './artwork-classify.js'
 
 // Client ke bheje (SRC) images ka NextCloud auto-upload DEFAULT band hai — pehle sab
@@ -474,7 +474,7 @@ export async function routeFile({ artworkNo, name, bucket, by }) {
   const key = String(artworkNo || name || '').trim()
   if (!key) throw new Error('file id required')
   const r = await pool.query(
-    `SELECT artwork_id, artwork_no, folder, file_type, message_ref, routed_sub,
+    `SELECT artwork_id, artwork_no, file_name, folder, file_type, message_ref, routed_sub, routed_bucket,
             image_data, (image_data IS NOT NULL) AS has_bytes
        FROM app.customer_artwork
       WHERE artwork_no = $1 OR file_name = $1
@@ -484,7 +484,13 @@ export async function routeFile({ artworkNo, name, bucket, by }) {
   if (!row.folder) throw new Error('file has no client folder')
 
   const ext = row.file_type || 'jpg'
-  const curFileName = `${row.artwork_no}.${ext}`   // existing name in NextCloud (capture-time, e.g. -SRC)
+  // Jo file PEHLE route ho chuki hai uska NextCloud naam `file_name` me hai (route par
+  // suffix badal jaata hai, e.g. -SRC -> -DOC). Bina route wali file capture-time naam
+  // `<artwork_no>.<ext>` se padi hoti hai. Purana code hamesha artwork_no lagata tha, isliye
+  // dobara route karne par source path galat banta tha aur MOVE fail ho jaata tha.
+  const curFileName = (row.routed_bucket && row.file_name && /\.[^.]+$/.test(row.file_name))
+    ? row.file_name
+    : `${row.artwork_no}.${ext}`
   const curSub = row.routed_sub || subfolderForRef(row.message_ref)
   const curPath = ncRemotePath(row.folder, curSub, curFileName)   // NC_ROOT/<folder>/<sub>/<file>
   const rootParts = NC_ROOT.split('/').filter(Boolean)
@@ -493,8 +499,8 @@ export async function routeFile({ artworkNo, name, bucket, by }) {
   if (bucket === 'TRASH') {
     await ncEnsureFolder(['trash'])
     const target = `trash/${row.folder}__${curFileName}`
-    const ok = row.has_bytes ? await ncPut(target, row.image_data) : await ncMove(curPath, target)
-    if (!ok) throw new Error('trash move failed')
+    const ok = row.has_bytes ? await ncPut(target, row.image_data) : (await ncMove(curPath, target) || await ncExists(target))
+    if (!ok) throw new Error(`trash move failed (${curFileName})`)
     await pool.query(
       `UPDATE app.customer_artwork SET routed_bucket='TRASH', routed_sub=NULL, routed_at=now(),
               routed_by=$2, upload_status='trashed', image_data=NULL WHERE artwork_id=$1`,
@@ -515,7 +521,8 @@ export async function routeFile({ artworkNo, name, bucket, by }) {
   if (row.has_bytes) {
     if (!(await ncPut(target, row.image_data))) throw new Error('upload failed')
   } else if (curPath !== target) {
-    if (!(await ncMove(curPath, target))) throw new Error('move failed')
+    // MOVE fail hua lekin file pehle se target par maujood hai -> kaam ho chuka, error mat do.
+    if (!(await ncMove(curPath, target)) && !(await ncExists(target))) throw new Error(`move failed (${curFileName} -> ${sub}/${newFileName})`)
   }
   // remember this decision by content hash → identical files auto-file next time (learning)
   if (row.image_data) {

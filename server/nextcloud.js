@@ -83,6 +83,14 @@ export async function ncList(remotePath) {
   } catch { return [] }
 }
 
+// Sasta existence check (PROPFIND Depth 0) — file download kiye bina pata karo ki hai ya nahi.
+export async function ncExists(remotePath) {
+  try {
+    const res = await req(davUrl(remotePath), { method: 'PROPFIND', headers: { Depth: '0' } }, 15000)
+    return res.status === 207 || res.ok
+  } catch { return false }
+}
+
 // WebDAV MOVE — file ko NextCloud ke andar ek jagah se doosri jagah le jao (overwrite ok).
 // Destination header ko FULL url chahiye. Target ka parent folder pehle se hona chahiye.
 export async function ncMove(fromPath, toPath) {
