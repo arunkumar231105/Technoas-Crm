@@ -1051,7 +1051,7 @@ function DocPreview({ html, title, onClose }) {
 export const ART_DRAG_MIME = 'application/x-decoinks-artwork'
 function ArtGrid({ rows, thumbUrl, onDragStart, onPick }) {
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+    <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(130px,1fr))]">
       {rows.map((a) => (
         <div key={a.name} draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
           title={`${a.artwork_no} — drag onto the Sales Order, or click to add`}
