@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api, getToken } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
@@ -1052,7 +1053,7 @@ export const ART_DRAG_MIME = 'application/x-decoinks-artwork'
 // One thumbnail tile. The THUMB file may still be generating on the server (a big
 // final takes a while), so a 404 isn't final — show a spinner and retry with backoff
 // until the saved THUMB appears; give up quietly after ~2 min.
-function Thumb({ url, alt }) {
+function Thumb({ url, alt, className = '' }) {
   const [tries, setTries] = useState(0)
   const [ok, setOk] = useState(false)
   const [gaveUp, setGaveUp] = useState(false)
@@ -1063,36 +1064,52 @@ function Thumb({ url, alt }) {
     setTimeout(() => setTries((t) => t + 1), delay)
   }
   return (
-    <div className="relative aspect-square overflow-hidden rounded-md bg-slate-100 ring-1 ring-slate-200 transition group-hover:ring-2 group-hover:ring-fuchsia-400">
-      {!ok && !gaveUp && <div className="absolute inset-0 grid place-items-center"><span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-fuchsia-500" /></div>}
-      {gaveUp && !ok && <div className="absolute inset-0 grid place-items-center text-[9px] text-slate-400">no preview</div>}
+    <div className={`relative overflow-hidden rounded bg-slate-100 ring-1 ring-slate-200 ${className}`}>
+      {!ok && !gaveUp && <div className="absolute inset-0 grid place-items-center"><span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-fuchsia-500" /></div>}
+      {gaveUp && !ok && <div className="absolute inset-0 grid place-items-center text-[8px] text-slate-400">…</div>}
       <img src={src} alt={alt} loading="lazy" draggable={false} onLoad={() => setOk(true)} onError={onError}
         className={`absolute inset-0 h-full w-full object-contain transition-opacity ${ok ? 'opacity-100' : 'opacity-0'}`} />
     </div>
   )
 }
 
-function ArtGrid({ rows, thumbUrl, onDragStart, onPick }) {
+const fmtBytes = (n) => !n ? '—' : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+
+// One artwork row: its thumbnail, the THUMB file name, the source file it came from,
+// and the original's pixel size / weight. Drag the row onto the Sales Order — or click it.
+function ArtRow({ a, thumbUrl, onDragStart, onPick }) {
+  const label = (a.thumb_name || a.artwork_no).replace(/\.[^.]+$/, '')
   return (
-    <div className="grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(104px,1fr))]">
-      {rows.map((a) => (
-        <figure key={a.name} draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
-          title={`${a.artwork_no}${a.thumb_name ? `  ·  showing ${a.thumb_name}` : ''}\nDrag onto the Sales Order, or click to add`}
-          className="group relative m-0 cursor-grab active:cursor-grabbing">
-          <Thumb url={thumbUrl(a)} alt={a.artwork_no} />
-          {a.final && <span className="pointer-events-none absolute left-1 top-1 z-10 rounded bg-emerald-500/90 px-1 text-[8px] font-bold text-white">FINAL</span>}
-          {/* The file actually being shown is the saved thumbnail, so name it that way. */}
-          <figcaption className="mt-0.5 truncate text-[9px] font-medium text-slate-500">
-            {(a.thumb_name || a.artwork_no).replace(/\.[^.]+$/, '')}
-          </figcaption>
-        </figure>
-      ))}
+    <div draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
+      title={`${a.name}\nDrag onto the Sales Order, or click to add`}
+      className={`flex cursor-grab items-center gap-2.5 rounded-lg border px-2 py-1.5 transition active:cursor-grabbing ${a.final ? 'border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+      <Thumb url={thumbUrl(a)} alt={label} className="h-11 w-11 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-[11px] font-bold text-slate-700">{label}</span>
+          {a.final && <span className="shrink-0 rounded bg-emerald-500 px-1 text-[8px] font-bold leading-4 text-white">FINAL</span>}
+        </div>
+        <div className="truncate text-[9px] text-slate-400">Artworks/{a.name}</div>
+      </div>
+      <div className="shrink-0 text-right">
+        <div className="text-[10px] font-semibold tabular-nums text-slate-600">{a.width && a.height ? `${a.width} × ${a.height} px` : '—'}</div>
+        <div className="text-[9px] tabular-nums text-slate-400">{fmtBytes(a.size)}</div>
+      </div>
     </div>
   )
 }
 
+// A SEPARATE floating window (portal → body), not an overlay inside Lead Details —
+// so the Sales Order stays visible and you can drag an artwork straight onto it.
+// Move it by its header; the spot is remembered.
+const ART_POS_KEY = 'tcArtworkPanelPos'
+const readArtPos = () => { try { return JSON.parse(localStorage.getItem(ART_POS_KEY) || '') || null } catch { return null } }
+
 function ArtworkPanel({ cid, name, onClose, onPick, onDragArt }) {
   const [state, setState] = useState({ loading: true, folder: null, artworks: [], reason: '' })
+  const [pos, setPos] = useState(() => readArtPos() || { x: 16, y: 96 })
+  const dragRef = useRef(null)
+
   useEffect(() => {
     let live = true
     setState({ loading: true, folder: null, artworks: [], reason: '' })
@@ -1102,49 +1119,76 @@ function ArtworkPanel({ cid, name, onClose, onPick, onDragArt }) {
     return () => { live = false }
   }, [cid])
 
+  // Header drag-to-move (kept inside the viewport).
+  useEffect(() => {
+    const move = (e) => {
+      const d = dragRef.current
+      if (!d) return
+      const x = Math.min(Math.max(0, e.clientX - d.dx), Math.max(0, window.innerWidth - d.w))
+      const y = Math.min(Math.max(0, e.clientY - d.dy), Math.max(0, window.innerHeight - 60))
+      setPos({ x, y })
+    }
+    const up = () => {
+      if (!dragRef.current) return
+      dragRef.current = null
+      setPos((p) => { try { localStorage.setItem(ART_POS_KEY, JSON.stringify(p)) } catch { /* ignore */ } return p })
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+    return () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up) }
+  }, [])
+  const startMove = (e) => {
+    if (e.target.closest('button')) return                 // close button shouldn't start a move
+    dragRef.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y, w: e.currentTarget.parentElement.offsetWidth }
+    e.preventDefault()
+  }
+
   const thumbUrl = (a) => `/api/lead-artwork-thumb?folder=${encodeURIComponent(state.folder || '')}&file=${encodeURIComponent(a.name)}&t=${encodeURIComponent(getToken() || '')}`
   const payload = (a) => ({ artwork_no: a.artwork_no, name: a.name, folder: state.folder, thumbUrl: thumbUrl(a) })
 
   const onDragStart = (e, a) => {
     e.dataTransfer.setData(ART_DRAG_MIME, JSON.stringify(payload(a)))
     e.dataTransfer.effectAllowed = 'copy'
-    setTimeout(() => onDragArt?.(), 0)   // begin drag, THEN switch tab + hide the panel
+    setTimeout(() => onDragArt?.(), 0)   // drag shuru hone ke baad Sales Order tab par le jao (panel khula rehta hai)
   }
 
   const finals = state.artworks.filter((a) => a.final)
   const others = state.artworks.filter((a) => !a.final)
+  const list = (rows) => rows.map((a) => (
+    <ArtRow key={a.name} a={a} thumbUrl={thumbUrl} onDragStart={onDragStart} onPick={(x) => onPick?.(payload(x))} />
+  ))
 
-  return (
-    <div className="absolute inset-0 z-40 flex flex-col bg-white">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-gradient-to-br from-fuchsia-500 to-pink-600 text-white">🎨</span>
-          <div>
-            <h3 className="text-sm font-bold leading-4">Final Artworks</h3>
-            <div className="text-[10px] text-slate-500">{name || 'Customer'}{state.folder ? ` · ${state.folder}` : ''}</div>
+  return createPortal(
+    <div style={{ left: pos.x, top: pos.y, width: 460, maxHeight: '78vh' }}
+      className="fixed z-[70] flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-2xl">
+      <div onMouseDown={startMove} className="flex cursor-move select-none items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-gradient-to-br from-fuchsia-500 to-pink-600 text-[11px] text-white">🎨</span>
+          <div className="min-w-0">
+            <h3 className="truncate text-[12px] font-bold leading-4">Final Artworks</h3>
+            <div className="truncate text-[9px] text-slate-500">{name || 'Customer'}{state.folder ? ` · ${state.folder}` : ''}</div>
           </div>
         </div>
-        <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100" aria-label="Close">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+        <button onClick={onClose} className="grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-slate-200" aria-label="Close">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
         </button>
       </div>
-      <div className="border-b border-slate-100 bg-fuchsia-50/60 px-4 py-1.5 text-[11px] text-fuchsia-700">
-        Drag an artwork onto the <strong>Sales Order</strong> to add a DTF line — or click one.
+      <div className="border-b border-slate-100 bg-fuchsia-50/60 px-3 py-1.5 text-[10px] text-fuchsia-700">
+        Drag a row onto the <strong>Sales Order</strong> to add a DTF line — or click it. Move this window by its title bar.
       </div>
-      <div className="nice-scroll flex-1 overflow-y-auto p-3">
-        {state.loading && <div className="py-10 text-center text-[12px] text-slate-400">Loading artworks…</div>}
+      <div className="nice-scroll min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+        {state.loading && <div className="py-8 text-center text-[12px] text-slate-400">Loading artworks…</div>}
         {!state.loading && !state.artworks.length && (
-          <div className="py-10 text-center text-[12px] text-slate-400">No final artworks found{state.reason ? ` — ${state.reason}` : ''}.</div>
+          <div className="py-8 text-center text-[12px] text-slate-400">No artworks found{state.reason ? ` — ${state.reason}` : ''}.</div>
         )}
-        {!state.loading && !!state.artworks.length && (<>
-          {!!finals.length && <ArtGrid rows={finals} thumbUrl={thumbUrl} onDragStart={onDragStart} onPick={(a) => onPick?.(payload(a))} />}
-          {!!others.length && (<>
-            <div className="mb-1.5 mt-3 text-[10px] font-bold uppercase tracking-wide text-slate-400">Other artworks</div>
-            <ArtGrid rows={others} thumbUrl={thumbUrl} onDragStart={onDragStart} onPick={(a) => onPick?.(payload(a))} />
-          </>)}
+        {!state.loading && !!finals.length && list(finals)}
+        {!state.loading && !!others.length && (<>
+          <div className="px-1 pb-0.5 pt-2 text-[9px] font-bold uppercase tracking-wide text-slate-400">Other artworks</div>
+          {list(others)}
         </>)}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -1170,11 +1214,12 @@ export default function LeadPanel({ conv, onClose }) {
   const [wide, setWide] = useState(false)
   const [showArt, setShowArt] = useState(false)   // Artwork side-panel open?
   const [artSeed, setArtSeed] = useState(null)     // { arts:[...], nonce } — click-to-add path to the Sales Order
-  // Add a final artwork to the Sales Order: switch to that tab, close the panel,
-  // and hand the line to PrintshopSalesOrderTab (which opens/append the DTF row).
+  // Add a final artwork to the Sales Order: switch to that tab and hand the line to
+  // PrintshopSalesOrderTab (which opens/appends the DTF row). The Artwork window is a
+  // separate floating panel, so it stays open — add several in a row.
   const addArtworkToOrder = (art) => {
     setArtSeed((p) => ({ arts: [art], nonce: (p?.nonce || 0) + 1 }))
-    setTab('order'); setShowArt(false)
+    setTab('order')
   }
   const [extracting, setExtracting] = useState(false)
   const [savingAll, setSavingAll] = useState(false)
@@ -1755,10 +1800,11 @@ export default function LeadPanel({ conv, onClose }) {
 
       {preview && <DocPreview html={preview.html} title={preview.title} onClose={() => setPreview(null)} />}
 
-      {/* Artwork side-panel — the customer's final artworks, drag onto the Sales Order. */}
+      {/* Artwork window — a SEPARATE floating panel (portal), so the Sales Order stays
+          visible underneath and an artwork can be dragged straight onto it. */}
       {showArt && cid && (
         <ArtworkPanel cid={cid} name={conv?.name} onClose={() => setShowArt(false)}
-          onPick={addArtworkToOrder} onDragArt={() => { setTab('order'); setShowArt(false) }} />
+          onPick={addArtworkToOrder} onDragArt={() => setTab('order')} />
       )}
     </aside>
   )

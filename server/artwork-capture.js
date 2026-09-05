@@ -600,6 +600,22 @@ const thumbNameOf = (file) => {
 const laBuilding = new Map()      // folder|file -> Promise (dedupe concurrent builds)
 const laGenFolders = new Set()    // folders whose thumbs are being generated in the background
 
+// Har folder ke Thumbnails/ me ek chhoti sidecar: original artwork ke pixel dimensions +
+// byte size (thumbnail banate waqt free me mil jaate hain — panel me dikhane ke liye).
+const LA_META = '_meta.json'
+async function readThumbMeta(folder) {
+  const buf = await ncGet(ncRemotePath(folder, 'Thumbnails', LA_META), 15000)
+  if (!buf) return {}
+  try { return JSON.parse(buf.toString('utf8')) || {} } catch { return {} }
+}
+async function noteThumbMeta(folder, file, info) {
+  try {
+    const meta = await readThumbMeta(folder)
+    meta[file] = info
+    await ncPut(ncRemotePath(folder, 'Thumbnails', LA_META), Buffer.from(JSON.stringify(meta), 'utf8'))
+  } catch { /* sidecar best-effort — thumbnail phir bhi kaam karta hai */ }
+}
+
 // List a customer's final artworks (NextCloud Leads 2.0/<folder>/Artworks). Finals (FNLA) first.
 // Each artwork carries `has_thumb` (its <base>-THUMB.jpg already exists in <folder>/Thumbnails).
 // Any missing thumbnails are generated + saved in the BACKGROUND so the panel fills in on its own.
@@ -612,11 +628,13 @@ export async function leadArtworks(convRef) {
   const imgs = entries.filter((e) => !e.isDir && LA_IMG.test(e.name))
   imgs.sort((a, b) => (isFinalName(b.name) - isFinalName(a.name)) || a.name.localeCompare(b.name))
   const thumbs = new Set((await ncList(`${NC_ROOT}/${folder}/Thumbnails`)).map((e) => e.name))
+  const meta = await readThumbMeta(folder)
   const artworks = imgs.map((e) => ({
-    name: e.name, size: e.size, final: isFinalName(e.name),
+    name: e.name, size: e.size || meta[e.name]?.size || 0, final: isFinalName(e.name),
     artwork_no: e.name.replace(/\.[^.]+$/, ''),
     thumb_name: thumbNameOf(e.name),                    // <base>-THUMB.jpg — yahi file panel me dikhti hai
     has_thumb: thumbs.has(thumbNameOf(e.name)),
+    width: meta[e.name]?.w || null, height: meta[e.name]?.h || null,
   }))
   const missing = artworks.filter((a) => !a.has_thumb).map((a) => a.name)
   if (missing.length) ensureThumbsInBackground(folder, missing)   // fire-and-forget
@@ -655,14 +673,16 @@ export async function leadArtworkThumb(folder, file, { build = true } = {}) {
   const p = (async () => {
     const bytes = await ncGet(ncRemotePath(folder, 'Artworks', file), 180000)   // big finals: long timeout
     if (!bytes) return null
-    let buf
+    let buf, dims = null
     try {
       buf = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
         .resize(360, 360, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer()
     } catch { return null }
+    try { const md = await sharp(bytes, { limitInputPixels: 0 }).metadata(); dims = { w: md.width || null, h: md.height || null } } catch { /* no dims */ }
     try {                                              // save the THUMB file (best-effort)
       await ncEnsureFolder([...NC_ROOT.split('/').filter(Boolean), folder, 'Thumbnails'])
       await ncPut(thumbPath, buf)
+      await noteThumbMeta(folder, file, { ...(dims || {}), size: bytes.length })
     } catch { /* couldn't persist — memory cache still serves this session */ }
     laThumbCache.set(key, { buf, at: Date.now() })
     while (laThumbCache.size > LA_MAX) laThumbCache.delete(laThumbCache.keys().next().value)
