@@ -47,9 +47,10 @@ export async function ncPut(remotePath, bytes) {
 }
 
 // WebDAV GET — file ke bytes wapas laao (jab PG se bytes hata diye ho, chat isse serve hota hai).
-export async function ncGet(remotePath) {
+// Bade finals (15MB+) slow NextCloud se aane me der lagti hai — timeoutMs badha ke do.
+export async function ncGet(remotePath, timeoutMs = 30000) {
   try {
-    const res = await req(davUrl(remotePath), { method: 'GET' }, 30000)
+    const res = await req(davUrl(remotePath), { method: 'GET' }, timeoutMs)
     if (!res.ok) return null
     return Buffer.from(await res.arrayBuffer())
   } catch { return null }

@@ -1049,18 +1049,38 @@ function DocPreview({ html, title, onClose }) {
 // onto the Sales Order to add a DTF line (or click it). Thumbnails come from the
 // backend (NextCloud file → sharp JPEG); finals are the *-FNLA / *-FINAL files.
 export const ART_DRAG_MIME = 'application/x-decoinks-artwork'
+// One thumbnail tile. The THUMB file may still be generating on the server (a big
+// final takes a while), so a 404 isn't final — show a spinner and retry with backoff
+// until the saved THUMB appears; give up quietly after ~2 min.
+function Thumb({ url, alt }) {
+  const [tries, setTries] = useState(0)
+  const [ok, setOk] = useState(false)
+  const [gaveUp, setGaveUp] = useState(false)
+  const src = `${url}${tries ? `&r=${tries}` : ''}`
+  const onError = () => {
+    if (tries >= 15) { setGaveUp(true); return }
+    const delay = Math.min(2500 + tries * 1500, 10000)
+    setTimeout(() => setTries((t) => t + 1), delay)
+  }
+  return (
+    <div className="relative aspect-square overflow-hidden rounded-md bg-slate-100 ring-1 ring-slate-200 transition group-hover:ring-2 group-hover:ring-fuchsia-400">
+      {!ok && !gaveUp && <div className="absolute inset-0 grid place-items-center"><span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-fuchsia-500" /></div>}
+      {gaveUp && !ok && <div className="absolute inset-0 grid place-items-center text-[9px] text-slate-400">no preview</div>}
+      <img src={src} alt={alt} loading="lazy" draggable={false} onLoad={() => setOk(true)} onError={onError}
+        className={`absolute inset-0 h-full w-full object-contain transition-opacity ${ok ? 'opacity-100' : 'opacity-0'}`} />
+    </div>
+  )
+}
+
 function ArtGrid({ rows, thumbUrl, onDragStart, onPick }) {
   return (
     <div className="grid gap-1.5 [grid-template-columns:repeat(auto-fill,minmax(104px,1fr))]">
       {rows.map((a) => (
         <figure key={a.name} draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
           title={`${a.artwork_no} — drag onto the Sales Order, or click to add`}
-          className="group m-0 cursor-grab active:cursor-grabbing">
-          <div className="relative aspect-square overflow-hidden rounded-md bg-slate-100 ring-1 ring-slate-200 transition group-hover:ring-2 group-hover:ring-fuchsia-400">
-            <img src={thumbUrl(a)} alt={a.artwork_no} loading="lazy" draggable={false}
-              className="absolute inset-0 h-full w-full object-contain" />
-            {a.final && <span className="absolute left-1 top-1 rounded bg-emerald-500/90 px-1 text-[8px] font-bold text-white">FINAL</span>}
-          </div>
+          className="group relative m-0 cursor-grab active:cursor-grabbing">
+          <Thumb url={thumbUrl(a)} alt={a.artwork_no} />
+          {a.final && <span className="pointer-events-none absolute left-1 top-1 z-10 rounded bg-emerald-500/90 px-1 text-[8px] font-bold text-white">FINAL</span>}
           <figcaption className="mt-0.5 truncate text-[9px] font-medium text-slate-500">{a.artwork_no}</figcaption>
         </figure>
       ))}

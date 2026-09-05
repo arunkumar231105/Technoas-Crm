@@ -586,8 +586,13 @@ const isFinalName = (n) => /fnla|final|fnl|cmb/i.test(n)
 const laThumbCache = new Map()   // folder|file -> { buf, at }
 const LA_TTL = 15 * 60 * 1000, LA_MAX = 200
 const safeSeg = (s) => !!s && !/[\\/]|\.\./.test(s)
+const thumbNameOf = (file) => `${file.replace(/\.[^.]+$/, '')}-THUMB.jpg`
+const laBuilding = new Map()      // folder|file -> Promise (dedupe concurrent builds)
+const laGenFolders = new Set()    // folders whose thumbs are being generated in the background
 
 // List a customer's final artworks (NextCloud Leads 2.0/<folder>/Artworks). Finals (FNLA) first.
+// Each artwork carries `has_thumb` (its <base>-THUMB.jpg already exists in <folder>/Thumbnails).
+// Any missing thumbnails are generated + saved in the BACKGROUND so the panel fills in on its own.
 export async function leadArtworks(convRef) {
   if (!ncConfigured()) return { folder: null, artworks: [], reason: 'nextcloud not configured' }
   const ctx = await resolveContext(convRef)
@@ -596,36 +601,61 @@ export async function leadArtworks(convRef) {
   const entries = await ncList(`${NC_ROOT}/${folder}/Artworks`)
   const imgs = entries.filter((e) => !e.isDir && LA_IMG.test(e.name))
   imgs.sort((a, b) => (isFinalName(b.name) - isFinalName(a.name)) || a.name.localeCompare(b.name))
-  return { folder, artworks: imgs.map((e) => ({ name: e.name, size: e.size, final: isFinalName(e.name), artwork_no: e.name.replace(/\.[^.]+$/, '') })) }
+  const thumbs = new Set((await ncList(`${NC_ROOT}/${folder}/Thumbnails`)).map((e) => e.name))
+  const artworks = imgs.map((e) => ({
+    name: e.name, size: e.size, final: isFinalName(e.name),
+    artwork_no: e.name.replace(/\.[^.]+$/, ''), has_thumb: thumbs.has(thumbNameOf(e.name)),
+  }))
+  const missing = artworks.filter((a) => !a.has_thumb).map((a) => a.name)
+  if (missing.length) ensureThumbsInBackground(folder, missing)   // fire-and-forget
+  return { folder, artworks }
+}
+
+// Generate the missing thumbnails for a folder one-by-one (never in parallel — the slow
+// NextCloud would choke on several 15MB+ downloads at once). Guarded per folder.
+function ensureThumbsInBackground(folder, files) {
+  if (laGenFolders.has(folder)) return
+  laGenFolders.add(folder)
+  ;(async () => {
+    for (const f of files) { try { await leadArtworkThumb(folder, f, { build: true }) } catch { /* skip */ } }
+  })().finally(() => laGenFolders.delete(folder))
 }
 
 // A ~360px JPEG thumbnail for one artwork file. The thumbnail is SAVED as a real
-// file at <folder>/Thumbnails/<base>-THUMB.jpg (base = the artwork name without
-// its extension). Once saved, it is served straight from there (small file — the
-// heavy original download is skipped). In-memory cache sits in front of both.
-export async function leadArtworkThumb(folder, file) {
+// file at <folder>/Thumbnails/<base>-THUMB.jpg (base = the artwork name without its
+// extension) so it is served straight from there next time (small file — the heavy
+// original download is skipped). In-memory cache sits in front of both.
+//   build=false (endpoint path): only serve an already-made thumbnail; never do the
+//     slow (15-40s) build inside a request — that leaves the browser <img> hanging.
+//   build=true  (background job): build from the original + save the THUMB file.
+export async function leadArtworkThumb(folder, file, { build = true } = {}) {
   if (!ncConfigured() || !safeSeg(folder) || !safeSeg(file)) return null
   const key = `${folder}|${file}`
   const c = laThumbCache.get(key)
   if (c && Date.now() - c.at < LA_TTL) { laThumbCache.delete(key); laThumbCache.set(key, c); return c.buf }
 
-  const thumbName = `${file.replace(/\.[^.]+$/, '')}-THUMB.jpg`
-  const thumbPath = ncRemotePath(folder, 'Thumbnails', thumbName)
+  const thumbPath = ncRemotePath(folder, 'Thumbnails', thumbNameOf(file))
   const existing = await ncGet(thumbPath)              // already generated? serve it (fast)
   if (existing) { laThumbCache.set(key, { buf: existing, at: Date.now() }); return existing }
+  if (!build) return null                              // endpoint: don't build synchronously
 
-  const bytes = await ncGet(ncRemotePath(folder, 'Artworks', file))   // first time — build from original
-  if (!bytes) return null
-  let buf
-  try {
-    buf = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
-      .resize(360, 360, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer()
-  } catch { return null }
-  try {                                                // save the THUMB file (best-effort)
-    await ncEnsureFolder([...NC_ROOT.split('/').filter(Boolean), folder, 'Thumbnails'])
-    await ncPut(thumbPath, buf)
-  } catch { /* couldn't persist — memory cache still serves this session */ }
-  laThumbCache.set(key, { buf, at: Date.now() })
-  while (laThumbCache.size > LA_MAX) laThumbCache.delete(laThumbCache.keys().next().value)
-  return buf
+  if (laBuilding.has(key)) return laBuilding.get(key)  // a build is already running — reuse it
+  const p = (async () => {
+    const bytes = await ncGet(ncRemotePath(folder, 'Artworks', file), 180000)   // big finals: long timeout
+    if (!bytes) return null
+    let buf
+    try {
+      buf = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
+        .resize(360, 360, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer()
+    } catch { return null }
+    try {                                              // save the THUMB file (best-effort)
+      await ncEnsureFolder([...NC_ROOT.split('/').filter(Boolean), folder, 'Thumbnails'])
+      await ncPut(thumbPath, buf)
+    } catch { /* couldn't persist — memory cache still serves this session */ }
+    laThumbCache.set(key, { buf, at: Date.now() })
+    while (laThumbCache.size > LA_MAX) laThumbCache.delete(laThumbCache.keys().next().value)
+    return buf
+  })()
+  laBuilding.set(key, p)
+  try { return await p } finally { laBuilding.delete(key) }
 }
