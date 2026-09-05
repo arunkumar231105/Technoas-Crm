@@ -604,7 +604,9 @@ export async function leadArtworks(convRef) {
   const thumbs = new Set((await ncList(`${NC_ROOT}/${folder}/Thumbnails`)).map((e) => e.name))
   const artworks = imgs.map((e) => ({
     name: e.name, size: e.size, final: isFinalName(e.name),
-    artwork_no: e.name.replace(/\.[^.]+$/, ''), has_thumb: thumbs.has(thumbNameOf(e.name)),
+    artwork_no: e.name.replace(/\.[^.]+$/, ''),
+    thumb_name: thumbNameOf(e.name),                    // <base>-THUMB.jpg — yahi file panel me dikhti hai
+    has_thumb: thumbs.has(thumbNameOf(e.name)),
   }))
   const missing = artworks.filter((a) => !a.has_thumb).map((a) => a.name)
   if (missing.length) ensureThumbsInBackground(folder, missing)   // fire-and-forget
