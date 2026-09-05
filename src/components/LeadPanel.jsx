@@ -1241,6 +1241,10 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohDraft, setOhDraft] = useState('')          // editable copy while editing
   const [ohSending, setOhSending] = useState(false)   // Order Summary — sending summary to chat
   const [ohFilledQuote, setOhFilledQuote] = useState(false)   // Order Summary — auto-filled the Quote form
+  const [ohCfg, setOhCfg] = useState(null)            // { prompt, default_prompt, is_custom, model, models }
+  const [ohCfgOpen, setOhCfgOpen] = useState(false)   // prompt + model editor khula hai?
+  const [ohCfgSaving, setOhCfgSaving] = useState(false)
+  const [ohConverting, setOhConverting] = useState(false)   // Convert to Quotation chal raha hai
 
   const cid = conv?.id
   const toast = useToast()
@@ -1251,11 +1255,49 @@ export default function LeadPanel({ conv, onClose }) {
   const psLead = usePrintshopLead(cid)
   // load any previously generated order-history summary for this conversation (per-browser)
   useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false) }, [cid])
+  // Order Summary ka prompt + model (settings me saved) — tab khulte hi load.
+  useEffect(() => {
+    if (tab !== 'orderhistory' || ohCfg) return
+    let live = true
+    api.get('/api/order-summary/config')
+      .then((r) => { if (live) setOhCfg(r) })
+      .catch(() => { /* defaults chalte rahenge */ })
+    return () => { live = false }
+  }, [tab])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const saveOhCfg = async (patch) => {
+    setOhCfgSaving(true)
+    try {
+      const r = await api.put('/api/order-summary/config', patch)
+      setOhCfg((c) => ({ ...(c || {}), ...r }))
+      toast('Order Summary settings saved', 'success')
+    } catch (e) { toast(e.message || 'Could not save', 'error') } finally { setOhCfgSaving(false) }
+  }
+
+  // Approved summary -> Quote form ke fields. Jo summary abhi dikh rahi hai (agent ki
+  // edit ke saath) wahi bheji jaati hai, chat dobara nahi padhi jaati.
+  const convertToQuotation = async () => {
+    if (!cid || !ohSummary.trim()) return
+    setOhConverting(true)
+    try {
+      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}/to-quote`, { summary: ohSummary })
+      const q = r?.quote
+      if (!q || !Object.keys(q).length) { toast('Nothing in the summary could be turned into quote fields', 'error'); return }
+      await psLead.refreshPrefill(q)
+      setOhFilledQuote(true); setTab('quote')
+      toast('Quote filled from the order summary', 'success')
+    } catch (e) { toast(e.message || 'Convert failed', 'error') } finally { setOhConverting(false) }
+  }
+
   const generateOrderHistory = async () => {
     if (!cid) return
     setOhBusy(true); setOhFilledQuote(false)
     try {
-      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}`, { prompt: ohPrompt })
+      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}`, {
+        prompt: ohPrompt,
+        ...(ohCfg?.prompt ? { system: ohCfg.prompt } : {}),
+        ...(ohCfg?.model ? { model: ohCfg.model } : {}),
+      })
       const s = r?.summary || ''
       setOhSummary(s)
       try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
@@ -1661,8 +1703,52 @@ export default function LeadPanel({ conv, onClose }) {
             <h3 className="text-sm font-bold text-slate-800">Order Summary</h3>
             <p className="text-[11px] leading-snug text-slate-500">AI reads the whole chat and generates a summary of the customer's <b>latest order</b> — products, qty, sizes, colors, artwork, price, payment &amp; delivery — and auto-fills those details into the <b>Quote</b> tab. You can add a custom instruction (optional).</p>
           </div>
+          {/* The prompt this summary is generated from, and which model runs it. */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70">
+            <button onClick={() => setOhCfgOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                ⚙ Prompt &amp; Model
+                {ohCfg?.is_custom && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">custom</span>}
+              </span>
+              <span className="flex items-center gap-2">
+                <span className="max-w-[180px] truncate text-[10px] font-semibold text-slate-500">{ohCfg?.model || '…'}</span>
+                <span className="text-[11px] text-slate-400">{ohCfgOpen ? '▲' : '▼'}</span>
+              </span>
+            </button>
+            {ohCfgOpen && (
+              <div className="space-y-2 border-t border-slate-200 p-3">
+                <label className="block">
+                  <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Model</span>
+                  <select value={ohCfg?.model || ''} disabled={!ohCfg || ohCfgSaving}
+                    onChange={(e) => saveOhCfg({ model: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50">
+                    {(ohCfg?.models || []).map((m) => (
+                      <option key={m.id} value={m.id}>{m.label || m.id} — {m.provider}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Order Summary prompt</span>
+                  <textarea value={ohCfg?.prompt || ''} onChange={(e) => setOhCfg((c) => ({ ...(c || {}), prompt: e.target.value }))}
+                    rows={14} spellCheck={false}
+                    className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-[11px] leading-snug outline-none focus:border-brand-500" />
+                </label>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => saveOhCfg({ prompt: ohCfg?.prompt || '' })} disabled={ohCfgSaving}
+                    className="rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
+                    {ohCfgSaving ? 'Saving…' : 'Save prompt'}
+                  </button>
+                  <button onClick={() => { setOhCfg((c) => ({ ...(c || {}), prompt: c?.default_prompt || '' })); saveOhCfg({ prompt: '' }) }}
+                    disabled={ohCfgSaving} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 disabled:opacity-50">
+                    Reset to default
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <textarea value={ohPrompt} onChange={(e) => setOhPrompt(e.target.value)} rows={2}
-            placeholder="Optional: what to focus on (e.g. 'only pricing and payment', or 'compare the last 2 orders')…"
+            placeholder="Optional extra instruction for this run (e.g. 'only pricing and payment')…"
             className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] outline-none focus:border-brand-500" />
           <button onClick={generateOrderHistory} disabled={ohBusy || !cid}
             className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-[12px] font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
@@ -1689,6 +1775,11 @@ export default function LeadPanel({ conv, onClose }) {
                 <div className="flex items-center gap-2.5">
                   <button onClick={() => { setOhDraft(ohSummary); setOhEditing(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
                   <button onClick={() => { navigator.clipboard?.writeText(ohSummary) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
+                  <button onClick={convertToQuotation} disabled={ohConverting}
+                    title="Read this summary and fill the Quote form with it"
+                    className="rounded-md bg-violet-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-violet-700 disabled:opacity-50">
+                    {ohConverting ? 'Converting…' : '⇢ Convert to Quotation'}
+                  </button>
                   <button onClick={sendOhToChat} disabled={ohSending}
                     className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
                     {ohSending ? 'Sending…' : '➤ Send to Chat'}

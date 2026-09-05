@@ -16,6 +16,19 @@ import { ORDER_SUMMARY_SYSTEM } from './order-summary-prompt.js'
 const REPLY_MODEL = () => process.env.REPLY_MODEL || (groqConfigured() ? 'groq/openai/gpt-oss-120b' : 'gpt-5.5')
 // Order Summary sirf OpenAI gpt-5.5 par (ORDER_SUMMARY_MODEL env se badla ja sakta hai).
 const ORDER_SUMMARY_MODEL = () => process.env.ORDER_SUMMARY_MODEL || 'gpt-5.5'
+// Sirf un providers ke models jinki API key sach me lagi hui hai — warna dropdown me
+// aisa model dikh jaata hai jise chunte hi call fail hoti hai.
+const availableModels = () => chatModels().filter((m) => (
+  m.provider === 'anthropic' ? anthropicConfigured()
+    : m.provider === 'groq' ? groqConfigured()
+      : aiConfigured()
+))
+// UI se badla hua prompt/model settings me rehta hai; na ho to upar wale defaults.
+const osPrompt = () => String(getSetting('order_summary_prompt') || '').trim() || ORDER_SUMMARY_SYSTEM
+const osModel = () => {
+  const saved = String(getSetting('order_summary_model') || '').trim()
+  return saved && availableModels().some((m) => m.id === saved) ? saved : ORDER_SUMMARY_MODEL()
+}
 import { profileFromTranscript } from './build-profiles.js'
 import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, startThumbnailSweep } from './artwork-capture.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
@@ -2526,11 +2539,93 @@ app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
     const custom = String(req.body?.prompt || '').trim()
     const custName = getAll('conversations').find((c) => String(c.id) === String(id))?.name || ''
     const user = `${custom ? `Agent instruction (follow this): ${custom}\n\n` : ''}Customer Name: ${custName || 'Customer'}\n\nCONVERSATION:\n${transcript}`
-    // Order Summary ka apna model: OpenAI gpt-5.5. (gpt-4o-mini is conditional workflow ko
-    // nahi sambhal paata — already-diye gaye ZIP dobara maang leta tha aur closing line
-    // chhod deta tha.) Replies alag hain — wo Groq par hi chalti hain.
-    const out = await chatJSON(ORDER_SUMMARY_SYSTEM, user, { tag: 'order-summary', model: ORDER_SUMMARY_MODEL() })
-    res.json({ summary: String(out?.message || '').trim(), quote_validation: out?.quote_validation || null })
+    // Prompt aur model dono UI se aa sakte hain (warna saved setting, warna default).
+    const sys = String(req.body?.system || '').trim() || osPrompt()
+    const reqModel = String(req.body?.model || '').trim()
+    const model = reqModel && availableModels().some((m) => m.id === reqModel) ? reqModel : osModel()
+    const out = await chatJSON(sys, user, { tag: 'order-summary', model })
+    res.json({ summary: String(out?.message || '').trim(), quote_validation: out?.quote_validation || null, model })
+  } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
+})
+
+// Order Summary ka prompt + model — panel se padho/badlo. `models` me wahi list jo
+// hamari API keys se available hai (OpenAI / Anthropic / Groq).
+app.get('/api/order-summary/config', authRequired, (req, res) => {
+  res.json({
+    prompt: osPrompt(),
+    is_custom: !!String(getSetting('order_summary_prompt') || '').trim(),
+    default_prompt: ORDER_SUMMARY_SYSTEM,
+    model: osModel(),
+    models: availableModels(),
+  })
+})
+app.put('/api/order-summary/config', authRequired, async (req, res) => {
+  const b = req.body || {}
+  if (b.prompt !== undefined) {
+    const p = String(b.prompt || '').trim()
+    // khaali bhejna = default prompt par wapas
+    if (p) setSetting('order_summary_prompt', p); else deleteSetting('order_summary_prompt')
+  }
+  if (b.model !== undefined) {
+    const m = String(b.model || '').trim()
+    if (m && !availableModels().some((x) => x.id === m)) return res.status(400).json({ error: `unknown model: ${m}` })
+    if (m) setSetting('order_summary_model', m); else deleteSetting('order_summary_model')
+  }
+  await flush()
+  res.json({ prompt: osPrompt(), is_custom: !!String(getSetting('order_summary_prompt') || '').trim(), model: osModel(), models: availableModels() })
+})
+
+// Convert to Quotation — approved Order Summary ko Quote form ke fields me badlo.
+// Sirf summary ka text padhta hai (agent ne edit kiya ho to wahi), chat dobara nahi.
+const OS_TO_QUOTE_SYSTEM = `You convert an approved print-shop ORDER SUMMARY into the fields of a quotation form.
+
+STRICT RULES:
+- Use ONLY what the ORDER SUMMARY states. Never invent quantities, prices, sizes, colours or dates.
+- If something is not in the summary, LEAVE THE KEY OUT entirely. Do not guess and do not write "N/A".
+- Money values are plain numbers (no currency symbols, no commas).
+
+Return ONLY a json object with any of these keys that the summary actually supports:
+{
+  "currency": "USD",
+  "estimated_value": 0,
+  "discount": 0,
+  "subtotal": 0,
+  "quote_rush_services": 0,
+  "shipping_charges": 0,
+  "quote_tax_pct": 0,
+  "quote_tax": 0,
+  "grand_total": 0,
+  "customer_requirement_summary": "one short paragraph of what the customer wants",
+  "quote_notes": "delivery / deadline / special instructions worth keeping on the quote",
+  "line_items": []
+}
+
+line_items: one row per distinct product line. Pick the row shape by what was ordered:
+- Custom printed apparel (t-shirts, hoodies, etc.):
+  { "quote_type": "apparel", "item_type": "garment", "category": "T-Shirt", "item_name": "...",
+    "brand_style": "", "color": "", "size": "", "print_method": "DTF", "print_location": "",
+    "quantity": 1, "unit_price": 0, "amount": 0 }
+  Make ONE row per colour+size combination when the summary gives a size breakdown
+  (e.g. Black S x10, Black M x10 -> two rows), so the quantities add up to the total.
+- DTF transfers (sheets/transfers sold by size):
+  { "quote_type": "dtf", "item_type": "printing", "artwork_no": "", "width": 0, "height": 0,
+    "quantity": 1, "unit_price": 0, "amount": 0 }
+- DTF gangsheets:
+  { "quote_type": "gangsheet", "item_type": "printing", "sheet_size": "", "artwork_count": 1,
+    "quantity": 1, "unit_price": 0, "amount": 0 }
+
+All rows in one quote must use the SAME quote_type. Set unit_price/amount to 0 when the summary
+has no price — the agent prices it. amount = quantity x unit_price when both are known.`
+
+app.post('/api/leads/order-summary/:id/to-quote', authRequired, async (req, res) => {
+  if (!aiConfigured()) return res.status(400).json({ error: 'AI not configured' })
+  try {
+    const summary = String(req.body?.summary || '').trim()
+    if (!summary) return res.status(400).json({ error: 'No order summary to convert' })
+    const out = await chatJSON(OS_TO_QUOTE_SYSTEM, `ORDER SUMMARY:\n${summary}`, { tag: 'order-summary-to-quote', model: osModel() })
+    const quote = (out && typeof out === 'object') ? out : {}
+    if (Array.isArray(quote.line_items) && !quote.line_items.length) delete quote.line_items   // khaali rows purane items na mitayein
+    res.json({ quote })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
 
