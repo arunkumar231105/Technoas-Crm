@@ -583,8 +583,10 @@ export function startAutoClassifier(notify, intervalMs = 45 * 1000) {
 // ── Lead Artwork panel — a customer's FINAL artworks from NextCloud + thumbnails ──
 const LA_IMG = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i
 const isFinalName = (n) => /fnla|final|fnl|cmb/i.test(n)
+// Thumbnails chhoti (~30KB) hain par NextCloud ka round-trip slow (~1.3s), isliye
+// unhe der tak aur zyada tadaad me memory me rakho — dobara kholne par turant.
 const laThumbCache = new Map()   // folder|file -> { buf, at }
-const LA_TTL = 15 * 60 * 1000, LA_MAX = 200
+const LA_TTL = 12 * 60 * 60 * 1000, LA_MAX = 1500
 const safeSeg = (s) => !!s && !/[\\/]|\.\./.test(s)
 // Thumbnail ka naam artwork ke type-suffix ki JAGAH lagta hai (routing wali convention):
 //   AW-BW01-0001-FNLA.png     -> AW-BW01-0001-THUMB.jpg
@@ -598,7 +600,10 @@ const thumbNameOf = (file) => {
   return `${m ? m[1] + (m[2] || '') : base}-THUMB.jpg`
 }
 const laBuilding = new Map()      // folder|file -> Promise (dedupe concurrent builds)
+const laFetching = new Map()      // folder|file -> Promise (dedupe concurrent THUMB fetches)
 const laGenFolders = new Set()    // folders whose thumbs are being generated in the background
+const laListCache = new Map()     // folder -> { at, artworks } (dobara kholne par turant)
+const LA_LIST_TTL = 3 * 60 * 1000
 
 // Har folder ke Thumbnails/ me ek chhoti sidecar: original artwork ke pixel dimensions +
 // byte size (thumbnail banate waqt free me mil jaate hain — panel me dikhane ke liye).
@@ -624,20 +629,37 @@ export async function leadArtworks(convRef) {
   const ctx = await resolveContext(convRef)
   const folder = (ctx && (ctx.customer_id || ctx.full_name)) ? await folderForCustomer(ctx.customer_id, ctx.full_name) : null
   if (!folder) return { folder: null, artworks: [], reason: 'no client folder' }
-  const entries = await ncList(`${NC_ROOT}/${folder}/Artworks`)
+  const hit = laListCache.get(folder)
+  if (hit && Date.now() - hit.at < LA_LIST_TTL) return { folder, artworks: hit.artworks }
+
+  // Teeno NextCloud calls SAATH me — ek-ke-baad-ek karne par ~3.5s lag jaate the.
+  const [entries, thumbEntries, meta] = await Promise.all([
+    ncList(`${NC_ROOT}/${folder}/Artworks`),
+    ncList(`${NC_ROOT}/${folder}/Thumbnails`),
+    readThumbMeta(folder),
+  ])
   const imgs = entries.filter((e) => !e.isDir && LA_IMG.test(e.name))
   imgs.sort((a, b) => (isFinalName(b.name) - isFinalName(a.name)) || a.name.localeCompare(b.name))
-  const thumbs = new Set((await ncList(`${NC_ROOT}/${folder}/Thumbnails`)).map((e) => e.name))
-  const meta = await readThumbMeta(folder)
-  const artworks = imgs.map((e) => ({
-    name: e.name, size: e.size || meta[e.name]?.size || 0, final: isFinalName(e.name),
-    artwork_no: e.name.replace(/\.[^.]+$/, ''),
-    thumb_name: thumbNameOf(e.name),                    // <base>-THUMB.jpg — yahi file panel me dikhti hai
-    has_thumb: thumbs.has(thumbNameOf(e.name)),
-    width: meta[e.name]?.w || null, height: meta[e.name]?.h || null,
-  }))
+  const thumbs = new Set(thumbEntries.map((e) => e.name))
+  const artworks = imgs.map((e) => {
+    const m = meta[e.name] || {}
+    return {
+      name: e.name, final: isFinalName(e.name),
+      artwork_no: e.name.replace(/\.[^.]+$/, ''),
+      thumb_name: thumbNameOf(e.name),                  // <base>-THUMB.jpg — yahi file panel me dikhti hai
+      has_thumb: thumbs.has(thumbNameOf(e.name)),
+      // Row THUMB ki hai — isliye JPEG thumbnail ka apna size/pixels dikhate hain...
+      thumb_width: m.tw || null, thumb_height: m.th || null, thumb_size: m.tsize || null,
+      // ...aur original final file ka size/pixels sirf reference ke liye (tooltip).
+      src_width: m.w || null, src_height: m.h || null, src_size: e.size || m.size || 0,
+    }
+  })
+  laListCache.set(folder, { at: Date.now(), artworks })
   const missing = artworks.filter((a) => !a.has_thumb).map((a) => a.name)
   if (missing.length) ensureThumbsInBackground(folder, missing)   // fire-and-forget
+  for (const a of artworks) {                                     // ready thumbs ko memory me garam karo
+    if (a.has_thumb) leadArtworkThumb(folder, a.name, { build: false }).catch(() => {})
+  }
   return { folder, artworks }
 }
 
@@ -665,24 +687,34 @@ export async function leadArtworkThumb(folder, file, { build = true } = {}) {
   if (c && Date.now() - c.at < LA_TTL) { laThumbCache.delete(key); laThumbCache.set(key, c); return c.buf }
 
   const thumbPath = ncRemotePath(folder, 'Thumbnails', thumbNameOf(file))
-  const existing = await ncGet(thumbPath)              // already generated? serve it (fast)
-  if (existing) { laThumbCache.set(key, { buf: existing, at: Date.now() }); return existing }
+  let pending = laFetching.get(key)                    // already generated? serve it (fast)
+  if (!pending) { pending = ncGet(thumbPath).finally(() => laFetching.delete(key)); laFetching.set(key, pending) }
+  const existing = await pending
+  if (existing) {
+    laThumbCache.set(key, { buf: existing, at: Date.now() })
+    while (laThumbCache.size > LA_MAX) laThumbCache.delete(laThumbCache.keys().next().value)
+    return existing
+  }
   if (!build) return null                              // endpoint: don't build synchronously
 
   if (laBuilding.has(key)) return laBuilding.get(key)  // a build is already running — reuse it
   const p = (async () => {
     const bytes = await ncGet(ncRemotePath(folder, 'Artworks', file), 180000)   // big finals: long timeout
     if (!bytes) return null
-    let buf, dims = null
+    let buf, thumbInfo = null, dims = null
     try {
-      buf = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
-        .resize(360, 360, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer()
+      const out = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
+        .resize(360, 360, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 })
+        .toBuffer({ resolveWithObject: true })
+      buf = out.data
+      thumbInfo = { tw: out.info.width, th: out.info.height, tsize: out.info.size }   // JPEG thumbnail ka apna size
     } catch { return null }
     try { const md = await sharp(bytes, { limitInputPixels: 0 }).metadata(); dims = { w: md.width || null, h: md.height || null } } catch { /* no dims */ }
     try {                                              // save the THUMB file (best-effort)
       await ncEnsureFolder([...NC_ROOT.split('/').filter(Boolean), folder, 'Thumbnails'])
       await ncPut(thumbPath, buf)
-      await noteThumbMeta(folder, file, { ...(dims || {}), size: bytes.length })
+      await noteThumbMeta(folder, file, { ...(dims || {}), size: bytes.length, ...thumbInfo })
+      laListCache.delete(folder)                       // has_thumb ab badal gaya — listing refresh ho
     } catch { /* couldn't persist — memory cache still serves this session */ }
     laThumbCache.set(key, { buf, at: Date.now() })
     while (laThumbCache.size > LA_MAX) laThumbCache.delete(laThumbCache.keys().next().value)

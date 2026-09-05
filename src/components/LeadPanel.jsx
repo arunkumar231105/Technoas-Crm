@@ -1079,9 +1079,13 @@ const fmtBytes = (n) => !n ? '—' : n >= 1048576 ? `${(n / 1048576).toFixed(1)}
 // and the original's pixel size / weight. Drag the row onto the Sales Order — or click it.
 function ArtRow({ a, thumbUrl, onDragStart, onPick }) {
   const label = (a.thumb_name || a.artwork_no).replace(/\.[^.]+$/, '')
+  // The row IS the generated JPEG thumbnail, so it shows the thumbnail's own pixels and
+  // weight. The heavy original is only named underneath (and sized in the tooltip).
+  const px = a.thumb_width && a.thumb_height ? `${a.thumb_width} × ${a.thumb_height} px` : '—'
+  const srcPx = a.src_width && a.src_height ? `${a.src_width} × ${a.src_height} px, ` : ''
   return (
     <div draggable onDragStart={(e) => onDragStart(e, a)} onClick={() => onPick(a)}
-      title={`${a.name}\nDrag onto the Sales Order, or click to add`}
+      title={`${a.thumb_name} — JPEG thumbnail (${px}, ${fmtBytes(a.thumb_size)})\nfrom ${a.name} (${srcPx}${fmtBytes(a.src_size)})\n\nDrag onto the Sales Order, or click to add`}
       className={`flex cursor-grab items-center gap-2.5 rounded-lg border px-2 py-1.5 transition active:cursor-grabbing ${a.final ? 'border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
       <Thumb url={thumbUrl(a)} alt={label} className="h-11 w-11 shrink-0" />
       <div className="min-w-0 flex-1">
@@ -1089,11 +1093,11 @@ function ArtRow({ a, thumbUrl, onDragStart, onPick }) {
           <span className="truncate text-[11px] font-bold text-slate-700">{label}</span>
           {a.final && <span className="shrink-0 rounded bg-emerald-500 px-1 text-[8px] font-bold leading-4 text-white">FINAL</span>}
         </div>
-        <div className="truncate text-[9px] text-slate-400">Artworks/{a.name}</div>
+        <div className="truncate text-[9px] text-slate-400">from {a.name}</div>
       </div>
       <div className="shrink-0 text-right">
-        <div className="text-[10px] font-semibold tabular-nums text-slate-600">{a.width && a.height ? `${a.width} × ${a.height} px` : '—'}</div>
-        <div className="text-[9px] tabular-nums text-slate-400">{fmtBytes(a.size)}</div>
+        <div className="text-[10px] font-semibold tabular-nums text-slate-600">{px}</div>
+        <div className="text-[9px] tabular-nums text-slate-400">{a.thumb_size ? fmtBytes(a.thumb_size) : '—'}</div>
       </div>
     </div>
   )

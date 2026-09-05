@@ -3776,7 +3776,7 @@ app.get('/api/lead-artwork-thumb', authImg, async (req, res) => {
   try {
     const buf = await leadArtworkThumb(String(req.query.folder || ''), String(req.query.file || ''), { build: false })
     if (!buf) return res.status(404).end()
-    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=600'); res.end(buf)
+    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=86400'); res.end(buf)
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 const MIME_BY_EXT = {
