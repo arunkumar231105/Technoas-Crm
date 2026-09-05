@@ -240,6 +240,7 @@ export default function Dashboard() {
   const [renderCount, setRenderCount] = useState(80)       // how many rows to actually render (grows on scroll)
   const searchRef = useRef(new URLSearchParams(window.location.search).get('q') || '')  // deep-link ?q= -> mount par hi scoped load
   const firstSearchRun = useRef(true)
+  const convBusyRef = useRef(false)   // inbox fetch in-flight? (slow link par polls stack na hon)
   // Remember the last opened conversation so a reload continues where you left off.
   // Phone par ek waqt me ek hi panel dikhta hai (list → chat → panel), isliye wahan koi chat
   // KHUD-BA-KHUD nahi khulti — warna app khulte hi chat aa jaati hai aur customers ki list
@@ -304,6 +305,11 @@ export default function Dashboard() {
   // heavy full list (~2000 convs / 2.7MB). `?q=` searches ALL conversations server-side, so older
   // chats stay findable without loading everything up front.
   const fetchConvs = async () => {
+    // Inbox list ~1.7MB hai; slow link par ek fetch 5s se zyada le sakta hai. Agar pichla
+    // abhi chal raha hai to naya mat bhejo — warna requests stack ho kar browser ke 6-connection
+    // limit ko khaa jaate hain aur Files/Artwork jaise dusre requests atak jaate hain.
+    if (convBusyRef.current) return
+    convBusyRef.current = true
     try {
       const q = searchRef.current.trim()
       const pin = currentId ? `&conv=${encodeURIComponent(currentId)}` : ''   // khuli chat hamesha list me (scoped search me bhi)
@@ -315,11 +321,11 @@ export default function Dashboard() {
       // lekin phone par nahi, warna list ke bajaye seedha chat khul jaati hai.
       setCurrentId((cur) => cur || (isPhone() ? null : (rows[0]?.id ?? null)))
     } catch { /* keep what we have */ }
-    finally { setLoadingConvs(false) }
+    finally { convBusyRef.current = false; setLoadingConvs(false) }
   }
   useEffect(() => { fetchConvs() }, [])
   useEffect(() => {
-    const t = setInterval(fetchConvs, 5000)
+    const t = setInterval(fetchConvs, 5000)   // guard skips the tick if the last fetch is still running
     return () => clearInterval(t)
   }, [currentId])
 
@@ -328,7 +334,11 @@ export default function Dashboard() {
     if (!currentId) { setMessages([]); setPending([]); return }
     setMessages([]); setPending([]); setAttachQueue([])   // chat switch par purani chat ke messages + optimistic + attach-queue turant saaf (warna purani chat "stuck" dikhti thi)
     let cancelled = false
-    const load = () => api.get(`/api/conversations/${encodeURIComponent(currentId)}/messages`)
+    let busy = false   // pichla messages fetch abhi chal raha ho to naya mat bhejo (pile-up se bachao)
+    const load = () => {
+      if (busy) return
+      busy = true
+      api.get(`/api/conversations/${encodeURIComponent(currentId)}/messages`)
       .then((rows) => {
         if (cancelled) return
         // Only update if something actually changed — avoids the scroll jumping
@@ -342,6 +352,8 @@ export default function Dashboard() {
         setPending((p) => p.filter((pm) => !rows.some((r) => String(r.id) === String(pm.id))))
       })
       .catch(() => {})
+      .finally(() => { busy = false })
+    }
     load()
     const t = setInterval(load, 2000)   // open chat: 2s poll (tha 4s) — naya message jaldi dikhe
     return () => { cancelled = true; clearInterval(t) }
