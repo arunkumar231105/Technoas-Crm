@@ -14,6 +14,8 @@ import { ORDER_SUMMARY_SYSTEM } from './order-summary-prompt.js'
 // Model used for AI-generated customer replies. Groq (fast+cheap) if configured, else gpt-5.5.
 // Override with REPLY_MODEL in server/.env (e.g. groq/llama-3.3-70b-versatile).
 const REPLY_MODEL = () => process.env.REPLY_MODEL || (groqConfigured() ? 'groq/openai/gpt-oss-120b' : 'gpt-5.5')
+// Order Summary sirf OpenAI gpt-5.5 par (ORDER_SUMMARY_MODEL env se badla ja sakta hai).
+const ORDER_SUMMARY_MODEL = () => process.env.ORDER_SUMMARY_MODEL || 'gpt-5.5'
 import { profileFromTranscript } from './build-profiles.js'
 import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, startThumbnailSweep } from './artwork-capture.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
@@ -2524,9 +2526,10 @@ app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
     const custom = String(req.body?.prompt || '').trim()
     const custName = getAll('conversations').find((c) => String(c.id) === String(id))?.name || ''
     const user = `${custom ? `Agent instruction (follow this): ${custom}\n\n` : ''}Customer Name: ${custName || 'Customer'}\n\nCONVERSATION:\n${transcript}`
-    // gpt-4o-mini is too weak for this conditional workflow (it re-asked for a ZIP that
-    // was already given and dropped the closing line) — use the stronger reply model.
-    const out = await chatJSON(ORDER_SUMMARY_SYSTEM, user, { tag: 'order-summary', model: REPLY_MODEL() })
+    // Order Summary ka apna model: OpenAI gpt-5.5. (gpt-4o-mini is conditional workflow ko
+    // nahi sambhal paata — already-diye gaye ZIP dobara maang leta tha aur closing line
+    // chhod deta tha.) Replies alag hain — wo Groq par hi chalti hain.
+    const out = await chatJSON(ORDER_SUMMARY_SYSTEM, user, { tag: 'order-summary', model: ORDER_SUMMARY_MODEL() })
     res.json({ summary: String(out?.message || '').trim(), quote_validation: out?.quote_validation || null })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
