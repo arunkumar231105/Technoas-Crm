@@ -14,8 +14,12 @@ export const aiModels = () => ({ chat: CHAT_MODEL, embed: EMBED_MODEL })
 // ---- AI usage / cost tracking ------------------------------------------------
 // $ per 1M tokens: [input, output]. Prefix-matched, so 'gpt-5.5-xyz' → 'gpt-5'.
 const PRICE = {
+  // NOTE: priceOf() first-match startsWith karta hai, isliye lamba/khaas naam pehle
+  // rakho (gpt-5-mini se pehle gpt-5 aa gaya to mini ka rate galat lagega).
   'gpt-4o-mini': [0.15, 0.60], 'gpt-4o': [2.50, 10.00],
-  'gpt-5.5': [5.00, 25.00], 'gpt-5': [5.00, 25.00],
+  'gpt-4.1-mini': [0.40, 1.60], 'gpt-4.1-nano': [0.10, 0.40], 'gpt-4.1': [2.00, 8.00],
+  'gpt-5.5': [5.00, 25.00],
+  'gpt-5-nano': [0.05, 0.40], 'gpt-5-mini': [0.25, 2.00], 'gpt-5': [5.00, 25.00],
   'text-embedding-3-small': [0.02, 0], 'text-embedding-3-large': [0.13, 0],
   // Groq (approx public rates — verify at groq.com/pricing)
   'openai/gpt-oss-120b': [0.15, 0.75], 'openai/gpt-oss-20b': [0.10, 0.50],
@@ -41,9 +45,18 @@ function trackUsage(tag, model, u) {
 // Models offered in the AI Assistant's model picker. Edit this list to add/remove models.
 // provider is inferred from the id ('claude-*' → anthropic, else → openai).
 export const CHAT_MODELS = [
-  { id: 'gpt-4o-mini',      label: 'GPT-4o mini',       provider: 'openai' },
+  // OpenAI — sasta se powerful tak (sab is key par available hain)
+  { id: 'gpt-4o-mini',      label: 'GPT-4o mini (cheapest)', provider: 'openai' },
+  { id: 'gpt-4.1-mini',     label: 'GPT-4.1 mini',      provider: 'openai' },
   { id: 'gpt-4o',           label: 'GPT-4o',            provider: 'openai' },
-  { id: 'gpt-5.5',          label: 'GPT-5.5',           provider: 'openai' },
+  { id: 'gpt-4.1',          label: 'GPT-4.1',           provider: 'openai' },
+  { id: 'gpt-5-nano',       label: 'GPT-5 nano',        provider: 'openai' },
+  { id: 'gpt-5-mini',       label: 'GPT-5 mini',        provider: 'openai' },
+  { id: 'gpt-5',            label: 'GPT-5',             provider: 'openai' },
+  { id: 'gpt-5.1',          label: 'GPT-5.1',           provider: 'openai' },
+  { id: 'gpt-5.2',          label: 'GPT-5.2',           provider: 'openai' },
+  { id: 'gpt-5.4',          label: 'GPT-5.4',           provider: 'openai' },
+  { id: 'gpt-5.5',          label: 'GPT-5.5 (best)',    provider: 'openai' },
   { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', provider: 'anthropic' },
   { id: 'claude-opus-4-8',   label: 'Claude Opus 4.8',   provider: 'anthropic' },
   { id: 'groq/openai/gpt-oss-120b', label: 'Groq GPT-OSS 120B', provider: 'groq' },

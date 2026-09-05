@@ -1245,6 +1245,7 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohCfgOpen, setOhCfgOpen] = useState(false)   // prompt + model editor khula hai?
   const [ohCfgSaving, setOhCfgSaving] = useState(false)
   const [ohConverting, setOhConverting] = useState(false)   // Convert to Quotation chal raha hai
+  const [ohCount, setOhCount] = useState(0)           // is chat ki summary kitni baar generate hui
 
   const cid = conv?.id
   const toast = useToast()
@@ -1256,14 +1257,17 @@ export default function LeadPanel({ conv, onClose }) {
   // load any previously generated order-history summary for this conversation (per-browser)
   useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false) }, [cid])
   // Order Summary ka prompt + model (settings me saved) — tab khulte hi load.
+  const ohCfgCid = useRef(null)
   useEffect(() => {
-    if (tab !== 'orderhistory' || ohCfg) return
+    if (tab !== 'orderhistory' || !cid) return
+    if (ohCfgCid.current === cid) return          // isi chat ke liye pehle hi load ho chuka
+    ohCfgCid.current = cid
     let live = true
-    api.get('/api/order-summary/config')
-      .then((r) => { if (live) setOhCfg(r) })
+    api.get(`/api/order-summary/config?cid=${encodeURIComponent(cid)}`)
+      .then((r) => { if (live) { setOhCfg(r); setOhCount(Number(r?.count) || 0) } })
       .catch(() => { /* defaults chalte rahenge */ })
     return () => { live = false }
-  }, [tab])   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, cid])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveOhCfg = async (patch) => {
     setOhCfgSaving(true)
@@ -1300,6 +1304,7 @@ export default function LeadPanel({ conv, onClose }) {
       })
       const s = r?.summary || ''
       setOhSummary(s)
+      if (r?.count != null) setOhCount(Number(r.count) || 0)   // har generate par +1
       try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
       // The structured details of this latest order go straight into the Quote
       // form's prefill — so the Quote tab opens already filled (auto-fill on
@@ -1750,10 +1755,19 @@ export default function LeadPanel({ conv, onClose }) {
           <textarea value={ohPrompt} onChange={(e) => setOhPrompt(e.target.value)} rows={2}
             placeholder="Optional extra instruction for this run (e.g. 'only pricing and payment')…"
             className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] outline-none focus:border-brand-500" />
-          <button onClick={generateOrderHistory} disabled={ohBusy || !cid}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-[12px] font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
-            {ohBusy ? 'Generating…' : (ohSummary ? '↻ Regenerate' : '✨ Generate order summary')}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={generateOrderHistory} disabled={ohBusy || !cid}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-[12px] font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
+              {ohBusy ? 'Generating…' : (ohSummary ? '↻ Regenerate' : '✨ Generate order summary')}
+            </button>
+            {/* Is chat ki summary ab tak kitni baar bani — har generate par +1. */}
+            <span title="How many times this chat's order summary has been generated"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-500">
+              Generated
+              <span className="grid h-5 min-w-5 place-items-center rounded-full bg-slate-800 px-1.5 text-[11px] font-bold tabular-nums text-white">{ohCount}</span>
+              {ohCount === 1 ? 'time' : 'times'}
+            </span>
+          </div>
           {ohBusy && <div className="rounded-lg border border-dashed border-brand-200 bg-brand-50/40 p-4 text-center text-[12px] text-brand-700">🧾 Reading the chat and building the latest order summary…</div>}
           {!ohBusy && ohSummary && ohEditing && (
             <div className="rounded-lg border border-brand-200 bg-white p-3">

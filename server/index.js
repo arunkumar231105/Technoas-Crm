@@ -29,6 +29,17 @@ const osModel = () => {
   const saved = String(getSetting('order_summary_model') || '').trim()
   return saved && availableModels().some((m) => m.id === saved) ? saved : ORDER_SUMMARY_MODEL()
 }
+// Har conversation ke liye "summary kitni baar generate hui" — har generate par +1.
+const osCounts = () => (getSetting('order_summary_counts') || {})
+const osCount = (cid) => Number(osCounts()[String(cid)] || 0)
+async function bumpOsCount(cid) {
+  const all = { ...osCounts() }
+  const next = (Number(all[String(cid)]) || 0) + 1
+  all[String(cid)] = next
+  setSetting('order_summary_counts', all)
+  await flush()
+  return next
+}
 import { profileFromTranscript } from './build-profiles.js'
 import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, startThumbnailSweep } from './artwork-capture.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
@@ -2544,7 +2555,8 @@ app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
     const reqModel = String(req.body?.model || '').trim()
     const model = reqModel && availableModels().some((m) => m.id === reqModel) ? reqModel : osModel()
     const out = await chatJSON(sys, user, { tag: 'order-summary', model })
-    res.json({ summary: String(out?.message || '').trim(), quote_validation: out?.quote_validation || null, model })
+    const count = await bumpOsCount(id)
+    res.json({ summary: String(out?.message || '').trim(), quote_validation: out?.quote_validation || null, model, count })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
 
@@ -2557,6 +2569,7 @@ app.get('/api/order-summary/config', authRequired, (req, res) => {
     default_prompt: ORDER_SUMMARY_SYSTEM,
     model: osModel(),
     models: availableModels(),
+    count: req.query.cid ? osCount(req.query.cid) : 0,   // is chat ki summary kitni baar bani
   })
 })
 app.put('/api/order-summary/config', authRequired, async (req, res) => {
