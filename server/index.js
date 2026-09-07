@@ -12,8 +12,8 @@ import { QdrantClient, qdrantConfigured } from './qdrant.js'
 import { aiConfigured, anthropicConfigured, groqConfigured, aiModels, chatModels, providerOf, embed, chatJSON, chatText, chatMessages, getUsageStats } from './ai.js'
 import { ORDER_SUMMARY_SYSTEM } from './order-summary-prompt.js'
 // Model used for AI-generated customer replies. Groq (fast+cheap) if configured, else gpt-5.5.
-// Override with REPLY_MODEL in server/.env (e.g. groq/llama-3.3-70b-versatile).
-const REPLY_MODEL = () => process.env.REPLY_MODEL || (groqConfigured() ? 'groq/openai/gpt-oss-120b' : 'gpt-5.5')
+// Chat ki AI reply suggestions. Override with REPLY_MODEL in server/.env.
+const REPLY_MODEL = () => process.env.REPLY_MODEL || 'gpt-5-mini'
 // Order Summary sirf OpenAI gpt-5.5 par (ORDER_SUMMARY_MODEL env se badla ja sakta hai).
 const ORDER_SUMMARY_MODEL = () => process.env.ORDER_SUMMARY_MODEL || 'gpt-5.5'
 // Sirf un providers ke models jinki API key sach me lagi hui hai — warna dropdown me
