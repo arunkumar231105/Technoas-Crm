@@ -2680,6 +2680,35 @@ app.patch('/api/quick-replies/:id', authRequired, async (req, res) => {
     res.json(r)
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
+// Drag-drop ke baad naya order (aur topic, agar reply doosre topic me chhoda gaya)
+// ek hi query me save — har reply ke liye alag PATCH nahi.
+app.post('/api/quick-replies/reorder', authRequired, async (req, res) => {
+  const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 500) : []
+  if (!items.length) return res.status(400).json({ error: 'items required' })
+  try {
+    await dbQuery(
+      `UPDATE app.quick_replies q SET sort = v.sort, category = v.category, updated_at = now()
+         FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::int[]) AS sort, unnest($3::text[]) AS category) v
+        WHERE q.id = v.id`,
+      [items.map((i) => String(i.id)),
+       items.map((i, n) => Number.isFinite(+i.sort) ? +i.sort : n),
+       items.map((i) => (i.category == null || i.category === '' ? null : String(i.category)))])
+    res.json({ ok: true, updated: items.length })
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+// Topic ka naam badlo — us topic ki SAARI replies par lag jata hai. from='' matlab
+// wo replies jinka abhi koi topic nahi hai.
+app.post('/api/quick-replies/topic', authRequired, async (req, res) => {
+  const from = String(req.body?.from ?? '').trim()
+  const to = String(req.body?.to ?? '').trim()
+  if (!to) return res.status(400).json({ error: 'new topic name required' })
+  try {
+    const r = await dbQuery(
+      `UPDATE app.quick_replies SET category=$2, updated_at=now()
+        WHERE active AND coalesce(category,'') = $1`, [from, to])
+    res.json({ ok: true, moved: r.rowCount })
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
 app.delete('/api/quick-replies/:id', authRequired, async (req, res) => {
   try { await dbQuery(`UPDATE app.quick_replies SET active=false, updated_at=now() WHERE id=$1`, [req.params.id]); res.json({ ok: true }) }
   catch (e) { res.status(500).json({ error: e.message }) }

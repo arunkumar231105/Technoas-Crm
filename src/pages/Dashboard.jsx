@@ -1557,7 +1557,7 @@ export default function Dashboard() {
             </nav>
 
             <div className="nice-scroll flex-1 overflow-y-auto px-5 py-4">
-              {aiTab === 'instant' && <InstantRepliesTab onSendReply={(text) => sendMessage(text, 'reply')} />}
+              {aiTab === 'instant' && <InstantRepliesTab onSendReply={(text) => sendMessage(text, 'reply')} conv={conv} />}
               {aiTab === 'responses' && <ResponsesTab onSendReply={(text) => sendMessage(text, 'reply')} onSendImage={sendAssetImage} conv={conv} reply={aiReply.text} setReply={(t) => setAiReply((s) => ({ ...s, text: t }))} info={aiReply.info} loading={aiReply.loading} onGenerate={genAiReply} />}
               {aiTab === 'translate' && <TranslationTab onSendReply={(text) => sendMessage(text, 'reply')} incoming={incomingList} />}
               {aiTab === 'summary' && <SummaryTab conv={conv} msgCount={messages.length} />}
@@ -1963,7 +1963,19 @@ function SendPanel({ title, hint, items, onSendReply, onSendImage }) {
 }
 
 // Instant Replies — team's most-used canned replies (seeded from repeated past-chat replies).
-function InstantRepliesTab({ onSendReply }) {
+// Reply ka text bhejne se pehle placeholders bhar do — {name} / {first_name}.
+// Isse ek hi saved reply har customer ke liye personal ho jaata hai.
+const fillReply = (body, conv) => {
+  const full = String(conv?.name || '').trim()
+  const first = full.split(/\s+/)[0] || ''
+  return String(body || '')
+    .replace(/\{first_name\}/gi, first)
+    .replace(/\{name\}/gi, full)
+}
+
+const ALL_TOPIC = ' all'   // "All" tab ka internal key (kabhi topic ka naam nahi ban sakta)
+
+function InstantRepliesTab({ onSendReply, conv }) {
   const toast = useToast()
   const [replies, setReplies] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1971,8 +1983,13 @@ function InstantRepliesTab({ onSendReply }) {
   const [editText, setEditText] = useState('')
   const [adding, setAdding] = useState(false)
   const [newText, setNewText] = useState('')
+  const [newTopic, setNewTopic] = useState('')
   const [sugs, setSugs] = useState(null)
   const [sugBusy, setSugBusy] = useState(false)
+  const [topic, setTopic] = useState(ALL_TOPIC)
+  const [sel, setSel] = useState(() => new Set())
+  const [sending, setSending] = useState(false)
+  const dragId = useRef(null)
 
   useEffect(() => {
     (async () => {
@@ -1984,69 +2001,197 @@ function InstantRepliesTab({ onSendReply }) {
     })()
   }, []) // eslint-disable-line
 
+  const topics = []
+  replies.forEach((q) => { const t = q.category || ''; if (!topics.includes(t)) topics.push(t) })
+  topics.sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+  const shown = topic === ALL_TOPIC ? replies : replies.filter((q) => (q.category || '') === topic)
+
+  // Naya order (aur topic) server par save — drag ke baad aur topic move ke baad.
+  const persistOrder = async (list) => {
+    try {
+      await api.post('/api/quick-replies/reorder', {
+        items: list.map((q, i) => ({ id: q.id, sort: i, category: q.category || null })),
+      })
+    } catch (e) { toast('Order not saved: ' + e.message, 'error') }
+  }
+
+  const onDrop = (target) => {
+    const from = dragId.current
+    dragId.current = null
+    if (!from || from === target.id) return
+    const next = replies.slice()
+    const i = next.findIndex((q) => q.id === from)
+    if (i < 0) return
+    const [moved] = next.splice(i, 1)
+    moved.category = target.category || null          // dusre topic me chhoda to wahan chala jaye
+    const j = next.findIndex((q) => q.id === target.id)
+    next.splice(j < 0 ? next.length : j, 0, moved)
+    setReplies(next)
+    persistOrder(next)
+  }
+
+  // Tab par drop = us topic me daal do.
+  const onDropTopic = (t) => {
+    const from = dragId.current
+    dragId.current = null
+    if (!from || t === ALL_TOPIC) return
+    const next = replies.map((q) => q.id === from ? { ...q, category: t || null } : q)
+    setReplies(next)
+    persistOrder(next)
+  }
+
+  const addTopic = async () => {
+    const t = window.prompt('New topic name (e.g. Initiation, Order Questions, Payments)')
+    if (!t || !t.trim()) return
+    setTopic(t.trim())
+    toast(`Topic "${t.trim()}" ready — add a reply, or drag replies onto it`, 'info')
+  }
+  const renameTopic = async () => {
+    if (topic === ALL_TOPIC) return
+    const to = window.prompt('Rename topic', topic || '')
+    if (!to || !to.trim() || to.trim() === topic) return
+    try {
+      await api.post('/api/quick-replies/topic', { from: topic, to: to.trim() })
+      setReplies((x) => x.map((q) => (q.category || '') === topic ? { ...q, category: to.trim() } : q))
+      setTopic(to.trim())
+      toast('Topic renamed', 'success')
+    } catch (e) { toast(e.message, 'error') }
+  }
+
   const save = async () => {
     if (!newText.trim()) return
-    try { const r = await api.post('/api/quick-replies', { body: newText.trim() }); setReplies((x) => [...x, r]); setNewText(''); setAdding(false) } catch (e) { toast(e.message, 'error') }
+    const cat = (newTopic || (topic === ALL_TOPIC ? '' : topic) || '').trim()
+    try {
+      const r = await api.post('/api/quick-replies', { body: newText.trim(), category: cat || null })
+      setReplies((x) => [...x, r]); setNewText(''); setNewTopic(''); setAdding(false)
+    } catch (e) { toast(e.message, 'error') }
   }
   const saveEdit = async (id) => {
     try { const r = await api.patch(`/api/quick-replies/${id}`, { body: editText, label: editText.slice(0, 40) }); setReplies((x) => x.map((q) => q.id === id ? r : q)); setEditId(null) } catch (e) { toast(e.message, 'error') }
   }
   const del = async (id) => {
     if (!window.confirm('Delete this instant reply?')) return
-    try { await api.delete(`/api/quick-replies/${id}`); setReplies((x) => x.filter((q) => q.id !== id)) } catch (e) { toast(e.message, 'error') }
+    try { await api.del(`/api/quick-replies/${id}`); setReplies((x) => x.filter((q) => q.id !== id)); setSel((s) => { const n = new Set(s); n.delete(id); return n }) } catch (e) { toast(e.message, 'error') }
   }
   const suggest = async () => {
     setSugBusy(true)
     try { const r = await api.post('/api/quick-replies/suggest', { limit: 15 }); setSugs(r.suggestions || []) } catch (e) { toast(e.message, 'error') } finally { setSugBusy(false) }
   }
   const addSug = async (body) => {
-    try { const r = await api.post('/api/quick-replies', { body, source: 'suggested' }); setReplies((x) => [...x, r]); setSugs((s) => s.filter((z) => z.body !== body)) } catch (e) { toast(e.message, 'error') }
+    const cat = topic === ALL_TOPIC ? null : (topic || null)
+    try { const r = await api.post('/api/quick-replies', { body, source: 'suggested', category: cat }); setReplies((x) => [...x, r]); setSugs((s) => s.filter((z) => z.body !== body)) } catch (e) { toast(e.message, 'error') }
   }
+
+  const toggle = (id) => setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
+  const sendOne = (q) => { onSendReply(fillReply(q.body, conv)); toast('Sent to chat', 'success') }
+  const sendSelected = async () => {
+    const picks = replies.filter((q) => sel.has(q.id))
+    if (!picks.length || sending) return
+    setSending(true)
+    try {
+      for (const q of picks) { await onSendReply(fillReply(q.body, conv)) }
+      toast(`${picks.length} ${picks.length === 1 ? 'reply' : 'replies'} sent`, 'success')
+      setSel(new Set())
+    } catch (e) { toast(e.message || 'Send failed', 'error') } finally { setSending(false) }
+  }
+
+  const TabBtn = ({ value, label, count }) => (
+    <button onClick={() => setTopic(value)}
+      onDragOver={(e) => { if (value !== ALL_TOPIC) e.preventDefault() }}
+      onDrop={() => onDropTopic(value)}
+      className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-bold transition ${topic === value ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+      {label}{count != null && <span className="ml-1 opacity-70">{count}</span>}
+    </button>
+  )
 
   return (
     <div className="space-y-3">
       <div className="flex items-start justify-between gap-2">
         <div>
           <h4 className="text-sm font-bold text-slate-800">⚡ Instant Replies</h4>
-          <p className="text-[11px] text-slate-500">Your most-used replies — one click to send. Edit or add your own.</p>
+          <p className="text-[11px] text-slate-500">Grouped by topic. Drag to reorder or drop onto a topic. Tick several and send together.</p>
         </div>
         <button onClick={() => setAdding((a) => !a)} className="shrink-0 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700">＋ Add</button>
       </div>
 
+      {/* Topics */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <TabBtn value={ALL_TOPIC} label="All" count={replies.length} />
+        {topics.map((t) => (
+          <TabBtn key={t || '_none'} value={t} label={t || 'Uncategorised'}
+            count={replies.filter((q) => (q.category || '') === t).length} />
+        ))}
+        <button onClick={addTopic} className="shrink-0 rounded-full border border-dashed border-slate-300 px-2.5 py-1 text-[11px] font-bold text-slate-500 hover:bg-slate-50">＋ Topic</button>
+        {topic !== ALL_TOPIC && (
+          <button onClick={renameTopic} title="Rename this topic" className="shrink-0 text-[11px] font-semibold text-slate-400 underline hover:text-slate-600">Rename</button>
+        )}
+      </div>
+
       {adding && (
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-          <textarea value={newText} onChange={(e) => setNewText(e.target.value)} rows={3} placeholder="Type a reply you send often…" className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-2 text-[13px] outline-none focus:border-brand-500" />
+          <input value={newTopic} onChange={(e) => setNewTopic(e.target.value)} list="qr-topics"
+            placeholder={topic === ALL_TOPIC ? 'Topic (optional)' : `Topic — ${topic}`}
+            className="mb-1.5 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] outline-none focus:border-brand-500" />
+          <datalist id="qr-topics">{topics.filter(Boolean).map((t) => <option key={t} value={t} />)}</datalist>
+          <textarea value={newText} onChange={(e) => setNewText(e.target.value)} rows={3} placeholder="Type a reply you send often… use {name} or {first_name} to personalise it" className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-2 text-[13px] outline-none focus:border-brand-500" />
           <div className="mt-1.5 flex justify-end gap-2">
-            <button onClick={() => { setAdding(false); setNewText('') }} className="text-xs font-semibold text-slate-500">Cancel</button>
+            <button onClick={() => { setAdding(false); setNewText(''); setNewTopic('') }} className="text-xs font-semibold text-slate-500">Cancel</button>
             <button onClick={save} className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-bold text-white">Save</button>
           </div>
         </div>
       )}
 
-      {loading ? <div className="py-8 text-center text-sm text-slate-400">Loading…</div> : replies.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-6 text-center text-[12px] text-slate-400">No instant replies yet — add one, or use "Suggest from past chats".</div>
-      ) : replies.map((q) => (
-        <div key={q.id} className="rounded-lg border border-slate-200 bg-white p-2.5">
-          {editId === q.id ? (
-            <>
-              <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={3} className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-2 text-[13px] outline-none focus:border-brand-500" />
-              <div className="mt-1.5 flex justify-end gap-2">
-                <button onClick={() => setEditId(null)} className="text-xs font-semibold text-slate-500">Cancel</button>
-                <button onClick={() => saveEdit(q.id)} className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-bold text-white">Save</button>
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="whitespace-pre-wrap text-[13px] leading-snug text-slate-800">{q.body}</p>
-              <div className="mt-2 flex items-center gap-2">
-                <button onClick={() => onSendReply(q.body)} className="rounded-md bg-brand-600 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-700">Send to Chat</button>
-                <button onClick={() => { setEditId(q.id); setEditText(q.body) }} className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">Edit</button>
-                <button onClick={() => del(q.id)} className="ml-auto text-xs font-semibold text-slate-400 hover:text-rose-600">Delete</button>
-              </div>
-            </>
-          )}
+      {loading ? <div className="py-8 text-center text-sm text-slate-400">Loading…</div> : shown.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-6 text-center text-[12px] text-slate-400">
+          {replies.length ? 'No replies in this topic yet — drag one onto the tab, or add a reply.' : 'No instant replies yet — add one, or use "Suggest from past chats".'}
         </div>
-      ))}
+      ) : shown.map((q) => {
+        const on = sel.has(q.id)
+        return (
+          <div key={q.id} draggable={editId !== q.id}
+            onDragStart={() => { dragId.current = q.id }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={() => onDrop(q)}
+            className={`rounded-lg border bg-white p-2.5 ${on ? 'border-brand-400 ring-1 ring-brand-200' : 'border-slate-200'}`}>
+            {editId === q.id ? (
+              <>
+                <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={3} className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-2 text-[13px] outline-none focus:border-brand-500" />
+                <div className="mt-1.5 flex justify-end gap-2">
+                  <button onClick={() => setEditId(null)} className="text-xs font-semibold text-slate-500">Cancel</button>
+                  <button onClick={() => saveEdit(q.id)} className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-bold text-white">Save</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-start gap-2">
+                  <span className="mt-0.5 cursor-grab select-none text-slate-300" title="Drag to reorder">⠿</span>
+                  <input type="checkbox" checked={on} onChange={() => toggle(q.id)} className="mt-1 h-3.5 w-3.5 shrink-0 accent-brand-600" />
+                  <p className="flex-1 whitespace-pre-wrap text-[13px] leading-snug text-slate-800">{q.body}</p>
+                </div>
+                <div className="mt-2 flex items-center gap-2 pl-7">
+                  <button onClick={() => sendOne(q)} className="rounded-md bg-brand-600 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-700">Send to Chat</button>
+                  <button onClick={() => { setEditId(q.id); setEditText(q.body) }} className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">Edit</button>
+                  {topic === ALL_TOPIC && q.category && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">{q.category}</span>}
+                  <button onClick={() => del(q.id)} className="ml-auto text-xs font-semibold text-slate-400 hover:text-rose-600">Delete</button>
+                </div>
+              </>
+            )}
+          </div>
+        )
+      })}
+
+      {sel.size > 0 && (
+        <div className="sticky bottom-0 flex items-center justify-between gap-2 rounded-lg border border-brand-200 bg-brand-50 px-3 py-2">
+          <span className="text-[11px] font-bold text-brand-800">{sel.size} selected</span>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setSel(new Set())} className="text-[11px] font-semibold text-slate-500 hover:text-slate-700">Clear</button>
+            <button onClick={sendSelected} disabled={sending}
+              className="rounded-lg bg-brand-600 px-3 py-1.5 text-[12px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+              {sending ? 'Sending…' : `➤ Send to Chat (${sel.size})`}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="border-t border-slate-100 pt-3">
         <button onClick={suggest} disabled={sugBusy} className="rounded-lg border border-violet-200 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 disabled:opacity-50">
@@ -2055,7 +2200,7 @@ function InstantRepliesTab({ onSendReply }) {
         {sugs && sugs.length === 0 && <p className="mt-2 text-[11px] text-slate-400">No more repeated replies found.</p>}
         {sugs && sugs.length > 0 && (
           <div className="mt-2 space-y-2">
-            <p className="text-[11px] text-slate-500">Most-repeated replies in your chats — click ＋ to add:</p>
+            <p className="text-[11px] text-slate-500">Most-repeated replies in your chats — click ＋ to add{topic === ALL_TOPIC ? '' : ` to "${topic}"`}:</p>
             {sugs.map((s, i) => (
               <div key={i} className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
                 <span className="mt-0.5 shrink-0 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">{s.count}×</span>
