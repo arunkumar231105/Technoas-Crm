@@ -2557,7 +2557,12 @@ app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
     const model = reqModel && availableModels().some((m) => m.id === reqModel) ? reqModel : osModel()
     const out = await chatJSON(sys, user, { tag: 'order-summary', model })
     const count = await bumpOsCount(id)
-    res.json({ summary: String(out?.message || '').trim(), quote_validation: out?.quote_validation || null, model, count })
+    res.json({
+      summary: String(out?.message || '').trim(),
+      short: String(out?.short_message || '').trim(),
+      quote_validation: out?.quote_validation || null,
+      model, count,
+    })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
 

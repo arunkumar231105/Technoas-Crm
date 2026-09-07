@@ -1246,6 +1246,10 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohCfgSaving, setOhCfgSaving] = useState(false)
   const [ohConverting, setOhConverting] = useState(false)   // Convert to Quotation chal raha hai
   const [ohCount, setOhCount] = useState(0)           // is chat ki summary kitni baar generate hui
+  const [ohShort, setOhShort] = useState('')          // chhoti, bhejne wali summary
+  const [ohShortEdit, setOhShortEdit] = useState(false)
+  const [ohShortDraft, setOhShortDraft] = useState('')
+  const [ohMissing, setOhMissing] = useState([])       // quote ke liye jo cheezein missing hain
 
   const cid = conv?.id
   const toast = useToast()
@@ -1258,13 +1262,14 @@ export default function LeadPanel({ conv, onClose }) {
   useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false) }, [cid])
   // Order Summary ka prompt + model (settings me saved) — tab khulte hi load.
   const ohCfgCid = useRef(null)
+  const ohSavedPrompt = useRef('')   // server par jo prompt hai (dirty check ke liye)
   useEffect(() => {
     if (tab !== 'orderhistory' || !cid) return
     if (ohCfgCid.current === cid) return          // isi chat ke liye pehle hi load ho chuka
     ohCfgCid.current = cid
     let live = true
     api.get(`/api/order-summary/config?cid=${encodeURIComponent(cid)}`)
-      .then((r) => { if (live) { setOhCfg(r); setOhCount(Number(r?.count) || 0) } })
+      .then((r) => { if (live) { setOhCfg(r); ohSavedPrompt.current = r?.prompt || ''; setOhCount(Number(r?.count) || 0) } })
       .catch(() => { /* defaults chalte rahenge */ })
     return () => { live = false }
   }, [tab, cid])   // eslint-disable-line react-hooks/exhaustive-deps
@@ -1274,6 +1279,7 @@ export default function LeadPanel({ conv, onClose }) {
     try {
       const r = await api.put('/api/order-summary/config', patch)
       setOhCfg((c) => ({ ...(c || {}), ...r }))
+      ohSavedPrompt.current = r?.prompt || ''
       toast('Order Summary settings saved', 'success')
     } catch (e) { toast(e.message || 'Could not save', 'error') } finally { setOhCfgSaving(false) }
   }
@@ -1297,6 +1303,14 @@ export default function LeadPanel({ conv, onClose }) {
     if (!cid) return
     setOhBusy(true); setOhFilledQuote(false)
     try {
+      // Box me prompt badla hua hai to pehle SAVE karo — warna edit sirf is baar chalta
+      // aur refresh par gayab ho jata tha.
+      if (ohCfg?.prompt != null && ohCfg.prompt !== ohSavedPrompt.current) {
+        try {
+          const c = await api.put('/api/order-summary/config', { prompt: ohCfg.prompt })
+          setOhCfg((x) => ({ ...(x || {}), ...c })); ohSavedPrompt.current = c?.prompt || ''
+        } catch { /* save na ho to bhi is baar wahi prompt use hoga */ }
+      }
       const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}`, {
         prompt: ohPrompt,
         ...(ohCfg?.prompt ? { system: ohCfg.prompt } : {}),
@@ -1304,6 +1318,8 @@ export default function LeadPanel({ conv, onClose }) {
       })
       const s = r?.summary || ''
       setOhSummary(s)
+      setOhShort(r?.short || '')
+      setOhMissing(Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : [])
       if (r?.count != null) setOhCount(Number(r.count) || 0)   // har generate par +1
       try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
       // The structured details of this latest order go straight into the Quote
@@ -1329,6 +1345,18 @@ export default function LeadPanel({ conv, onClose }) {
     try { if (cid) { v ? localStorage.setItem('oh-' + cid, v) : localStorage.removeItem('oh-' + cid) } } catch { /* ignore */ }
   }
   // Send the order summary into the customer's conversation as a message.
+  // Chhoti summary hi customer ko jaati hai (agent ne edit ki ho to wahi).
+  const sendShortToChat = async () => {
+    const text = (ohShort || '').trim()
+    if (!cid || !text) return
+    setOhSending(true)
+    try {
+      await api.post('/api/meta/send', { conversationId: cid, text, clientTs: Date.now(), clientId: `ordsum-${Date.now()}` })
+      toast('Sent to the chat', 'success')
+    } catch (e) { toast(e?.message || 'Could not send', 'error') }
+    finally { setOhSending(false) }
+  }
+
   const sendOhToChat = async () => {
     if (!cid || !ohSummary.trim()) return
     setOhSending(true)
@@ -1819,6 +1847,56 @@ export default function LeadPanel({ conv, onClose }) {
               </div>
             </div>
           )}
+          {/* Jo cheezein quote ke liye abhi missing hain — summary ke NEECHE, alag. */}
+          {!ohBusy && ohMissing.length > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+              <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-amber-700">
+                Missing for the quote ({ohMissing.length})
+              </div>
+              <ol className="list-decimal space-y-1 pl-4 text-[12px] leading-snug text-amber-900">
+                {ohMissing.map((m, i) => (
+                  <li key={i}>
+                    {m.customer_question || m.reason || m.field}
+                    {m.field && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">{m.field}</span>}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+
+          {/* Chhoti, bhejne wali summary — yahi customer ko jaati hai. Edit bhi ho sakti hai. */}
+          {!ohBusy && ohShort && (
+            <div className="rounded-lg border border-brand-200 bg-white p-3">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Short summary — to send</span>
+                <div className="flex items-center gap-2.5">
+                  {ohShortEdit ? (
+                    <>
+                      <button onClick={() => setOhShortEdit(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
+                      <button onClick={() => { setOhShort(ohShortDraft); setOhShortEdit(false) }}
+                        className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
+                    </>
+                  ) : (
+                    <>
+                      <button onClick={() => { setOhShortDraft(ohShort); setOhShortEdit(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
+                      <button onClick={() => { navigator.clipboard?.writeText(ohShort) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
+                      <button onClick={sendShortToChat} disabled={ohSending}
+                        className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+                        {ohSending ? 'Sending…' : '➤ Send to Chat'}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+              {ohShortEdit ? (
+                <textarea value={ohShortDraft} onChange={(e) => setOhShortDraft(e.target.value)} rows={10}
+                  className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
+              ) : (
+                <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-800">{ohShort}</p>
+              )}
+            </div>
+          )}
+
           {!ohBusy && ohFilledQuote && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
               <span className="text-[11px] font-semibold text-emerald-800">✓ These details were filled into the Quote form.</span>

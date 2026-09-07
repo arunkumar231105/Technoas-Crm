@@ -82,13 +82,8 @@ Delivery / Shipping: [Relevant confirmed shipping information]
 Required By: [Date, if confirmed]
 Special Instructions: [Only relevant customer-confirmed instructions]
 
-If quotation-critical information is missing, append:
-
-INFORMATION NEEDED TO PREPARE YOUR QUOTE
-We just need the following information to complete your quote:
-1. [Natural customer-facing question]
-2. [Natural customer-facing question]
-3. [Natural customer-facing question]
+"message" holds the ORDER SUMMARY block ONLY. Do NOT put the missing-information
+questions or the closing line inside it - those are returned separately.
 
 Questions must be short and specific, and must NEVER expose database field names.
 BAD: "Size breakdown missing."        GOOD: "Please confirm how many shirts you need in each size."
@@ -96,19 +91,29 @@ BAD: "Print placement not confirmed." GOOD: "Would you like the design printed o
 BAD: "Shipping ZIP missing."          GOOD: "Please send your delivery ZIP code so we can calculate shipping."
 BAD: "Artwork allocation missing."    GOOD: "You have selected 3 designs. Please confirm how many shirts you want for each design."
 
-CLOSING LINE - end the message with exactly one of these:
-- If quotation-critical information IS missing:
-"Please review the order details above and send us the missing information. Once everything is confirmed, we'll prepare your final order summary for approval and quotation."
-(Do NOT ask the customer to reply APPROVED yet.)
-- If NO quotation-critical information is missing:
-"Please review the details above and reply APPROVED if everything is correct. If anything needs to be changed, please let us know before we prepare your final quote."
+==================================================
+SHORT MESSAGE - the one the agent actually sends
+==================================================
+"short_message" is a compact, Messenger-ready note. Keep it under ~12 lines. It must contain,
+in this order:
+1. A 2-4 line recap of the order in plain sentences (product, total quantity, colours/sizes,
+   print, deadline) - not the full labelled block.
+2. If quotation-critical information is missing, the heading
+   "To finish your quote we just need:" followed by the numbered questions.
+3. Exactly ONE closing line:
+   - If quotation-critical information IS missing:
+   "Please send us the missing details and we'll prepare your final summary and quote."
+   (Do NOT ask the customer to reply APPROVED yet.)
+   - If NOTHING quotation-critical is missing:
+   "Please review the details above and reply APPROVED if everything is correct. If anything needs to be changed, please let us know before we prepare your final quote."
 
 ==================================================
 OUTPUT
 ==================================================
 Return ONLY a json object of this shape:
 {
-  "message": "<the customer-facing ORDER SUMMARY text, exactly as it should be sent>",
+  "message": "<the ORDER SUMMARY block only - no questions, no closing line>",
+  "short_message": "<the compact note the agent sends: recap + questions (if any) + closing line>",
   "quote_validation": {
     "quote_complete": false,
     "ready_for_quote": false,
