@@ -48,6 +48,13 @@ export const printshop = {
     makePaymentLink: (id) => api.post(`/api/printshop/invoices/${enc(id)}/payment-link`, {}).then((r) => r.data),
   },
 
+  /** Advance / direct payment links — the same as Printshop's Generate Payment
+   *  Link screen: fixed amount, recorded against the customer, paid via Stripe. */
+  paymentLinks: {
+    createAdvance: (payload) => api.post('/api/printshop/payment-links/advance', payload).then((r) => r.data),
+    listAdvance: (customerId) => api.get(`/api/printshop/payment-links/advance?customer_id=${enc(customerId)}`).then((r) => r.data || []),
+  },
+
   orders: {
     fromInvoice: (conversationId, invoiceId, orderType) =>
       api.post(`/api/printshop/orders/${enc(conversationId)}/from-invoice/${enc(invoiceId)}`, { order_type: orderType }).then((r) => r.data),

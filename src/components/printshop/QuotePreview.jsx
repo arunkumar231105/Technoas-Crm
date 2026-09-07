@@ -437,7 +437,7 @@ export function QuotePreview({ quotationId, quote: given, onClose, notify }) {
         {/* ── STATS BAR ── */}
         <div className="stats-bar">
           <div className="stat-cell"><div className="stat-icon-wrap">👕</div><div><div className="stat-lbl">Total Items</div><div className="stat-val">{totalItems}</div></div></div>
-          <div className="stat-cell"><div className="stat-icon-wrap">🖼️</div><div><div className="stat-lbl">Total Artworks</div><div className="stat-val">{totalArt}</div></div></div>
+          {totalArt > 0 && <div className="stat-cell"><div className="stat-icon-wrap">🖼️</div><div><div className="stat-lbl">Total Artworks</div><div className="stat-val">{totalArt}</div></div></div>}
           <div className="stat-cell"><div className="stat-icon-wrap">📦</div><div><div className="stat-lbl">Total Qty</div><div className="stat-val">{totalQty} pcs</div></div></div>
           <div className="stat-cell"><div className="stat-icon-wrap">🧮</div><div><div className="stat-lbl">Total Amount</div><div className="stat-val blue">{fmt(quote.total)}</div></div></div>
         </div>
@@ -493,6 +493,12 @@ export function QuotePreview({ quotationId, quote: given, onClose, notify }) {
 // ── APPAREL TABLE ─────────────────────────────────────────────────────────────
 
 function ApparelTable({ items }) {
+  // Artwork columns are shown only when there is artwork to show. A quote with no
+  // uploaded images should not carry empty "Front / Back Artwork" columns — the
+  // table is exactly as wide as its content, the same as Printshop.
+  const hasFront = items.some((i) => i.front_image)
+  const hasBack = items.some((i) => i.back_image)
+  const cols = 8 + (hasFront ? 1 : 0) + (hasBack ? 1 : 0)
   return (
     <table className="items-tbl">
       <thead>
@@ -504,15 +510,15 @@ function ApparelTable({ items }) {
           <th style={{ width: 80 }}>Color</th>
           <th style={{ width: 68 }}>QTY<br /><span style={{ fontWeight: 400, fontSize: 8, opacity: 0.75 }}>(Shirts)</span></th>
           <th style={{ width: 110 }}>Sizes<br /><span style={{ fontWeight: 400, fontSize: 8, opacity: 0.75 }}>(Size Ratio)</span></th>
-          <th style={{ width: 76 }}>Front Artwork</th>
-          <th style={{ width: 76 }}>Back Artwork</th>
+          {hasFront && <th style={{ width: 76 }}>Front Artwork</th>}
+          {hasBack && <th style={{ width: 76 }}>Back Artwork</th>}
           <th style={{ width: 84 }}>Unit Price<br /><span style={{ fontWeight: 400, fontSize: 8, opacity: 0.75 }}>(USD)</span></th>
           <th style={{ width: 90 }}>Total Amount<br /><span style={{ fontWeight: 400, fontSize: 8, opacity: 0.75 }}>(USD)</span></th>
         </tr>
       </thead>
       <tbody>
         {items.length === 0 ? (
-          <tr><td colSpan={10} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items</td></tr>
+          <tr><td colSpan={cols} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items</td></tr>
         ) : items.map((item, idx) => {
           // Apparel front/back images are stored inline on the item row.
           const colors = item.colors?.split(',').map((c) => c.trim()).filter(Boolean) ?? []
@@ -533,8 +539,8 @@ function ApparelTable({ items }) {
               </td>
               <td style={{ fontWeight: 600 }}>{item.qty}<br /><span style={{ fontSize: 10, color: '#6b7280', fontWeight: 400 }}>pcs</span></td>
               <td style={{ fontSize: 11, lineHeight: 1.6 }}>{item.sizes || '—'}</td>
-              <td><Art src={item.front_image} alt="front artwork" /></td>
-              <td><Art src={item.back_image} alt="back artwork" /></td>
+              {hasFront && <td><Art src={item.front_image} alt="front artwork" /></td>}
+              {hasBack && <td><Art src={item.back_image} alt="back artwork" /></td>}
               <td style={{ fontWeight: 600 }}>$ {rate(item.unit_price)}</td>
               <td style={{ fontWeight: 700 }}>$ {fmt2(item.amount)}</td>
             </tr>
@@ -565,6 +571,8 @@ function DtfTable({ items, artworks }) {
     while (index + span < rows.length && Number(rows[index + span].item.unit_price) === Number(rows[index].item.unit_price)) span++
     return span
   }
+  // Show the artwork-thumbnail column only when at least one row has an image.
+  const hasImage = rows.some((r) => r.image)
 
   return (
     <table className="items-tbl">
@@ -573,7 +581,7 @@ function DtfTable({ items, artworks }) {
           <th style={{ width: 40 }}>S.No</th>
           <th className="left">Item Description<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(DTF Transfers)</span></th>
           <th style={{ width: 90 }}>Artwork No</th>
-          <th style={{ width: 100 }}>Artwork Thumbnail</th>
+          {hasImage && <th style={{ width: 100 }}>Artwork Thumbnail</th>}
           <th style={{ width: 120 }}>Artwork Size<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(Width x Height)</span></th>
           <th style={{ width: 70 }}>Qty</th>
           <th style={{ width: 80 }}>Rate<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(USD)</span></th>
@@ -589,7 +597,7 @@ function DtfTable({ items, artworks }) {
               <div className="item-sub">Premium Quality DTF · Ready to Press · Full Color</div>
             </td>}
             <td><span className="aw-no">{row.artNo}</span></td>
-            <td><Art src={row.image} alt={row.artNo} /></td>
+            {hasImage && <td><Art src={row.image} alt={row.artNo} /></td>}
             <td style={{ fontWeight: 600, fontSize: 11 }}>{row.size}</td>
             <td style={{ fontWeight: 600 }}>{row.item.qty} pcs</td>
             {rateSpanAt(idx) > 0 && <td rowSpan={rateSpanAt(idx)} style={{ verticalAlign: 'middle', fontWeight: 700 }}>$ {rate(row.item.unit_price)}</td>}

@@ -256,7 +256,8 @@ export function PrintshopInvoiceForm({
         styleId: style.id, styleCode: style.sku, brand: style.brand,
         productImage: style.image_url ?? item.productImage,
         styleDescription: style.description ?? item.styleDescription,
-        description: item.description || style.name,
+        // The picked style's BlankTex name is the item — it replaces the guess.
+        description: style.name || item.description,
         availableColors: style.colors ?? [], availableSizes: style.sizes ?? [], availableVariants: style.variants ?? [],
         colorId: colour?.style_color_id, sizeId: size?.style_size_id,
         color: colour?.display_name ?? item.color, sizes: size?.size_name ?? item.sizes,

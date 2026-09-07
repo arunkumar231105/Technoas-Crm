@@ -263,7 +263,9 @@ export function PrintshopOrderForm({ conversationId, customer, agentName, invoic
     return {
       ...row, styleId: style.id, styleCode: style.sku, brand: style.brand,
       productImage: style.image_url ?? row.productImage, styleDescription: style.description ?? row.styleDescription,
-      item: row.item || style.name,
+      // Picking a style is an explicit choice: its BlankTex name IS the item, so
+      // it replaces whatever guess was on the row — not the other way round.
+      item: style.name || row.item,
       availableColors: style.colors ?? [], availableSizes: style.sizes ?? [], availableVariants: style.variants ?? [],
       colorId: colour?.style_color_id, sizeId: size?.style_size_id,
       color: colour?.display_name ?? row.color, size: size?.size_name ?? row.size, sku: variant?.sku_code ?? row.sku,

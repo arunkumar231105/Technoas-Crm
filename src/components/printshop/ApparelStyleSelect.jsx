@@ -7,7 +7,7 @@
 // it. Only the data source differs: the CRM's own read-only BlankTex endpoint,
 // which reads the very same catalogue.
 // ============================================================
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Package, Search } from 'lucide-react'
 import { printshop } from '../../lib/printshop.js'
@@ -40,16 +40,23 @@ export function ApparelStyleSelect({ value, disabled = false, onSelect, onError 
   const box = useRef(null)
   const panel = useRef(null)
 
-  // Every apparel style, once. Small enough to filter in the browser, so typing
-  // does not wait on the network.
+  // Search on Printshop's side (name / code / brand / model), debounced, so the
+  // FULL catalogue is reachable — not just a first page filtered in the browser,
+  // which left most styles unfindable and the picker feeling stuck. The query is
+  // the one the agent typed; empty shows the first page as a starting point.
   useEffect(() => {
-    if (!open || styles.length) return
-    setLoading(true)
-    printshop.catalog.search('')
-      .then(setStyles)
-      .catch(() => setStyles([]))
-      .finally(() => setLoading(false))
-  }, [open, styles.length])
+    if (!open) return
+    let live = true
+    const q = search.trim()
+    const t = setTimeout(() => {
+      setLoading(true)
+      printshop.catalog.search(q)
+        .then((rows) => { if (live) setStyles(Array.isArray(rows) ? rows : []) })
+        .catch(() => { if (live) setStyles([]) })
+        .finally(() => { if (live) setLoading(false) })
+    }, q ? 160 : 0)   // instant on open, a short beat while typing
+    return () => { live = false; clearTimeout(t) }
+  }, [open, search])
 
   // The panel is not a descendant of the button, so a click inside it would
   // otherwise read as a click away.
@@ -84,12 +91,10 @@ export function ApparelStyleSelect({ value, disabled = false, onSelect, onError 
     }
   }, [open])
 
-  const shown = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    if (!q) return styles
-    return styles.filter((s) =>
-      [s.sku, s.name, s.brand].filter(Boolean).some((v) => String(v).toLowerCase().includes(q)))
-  }, [styles, search])
+  // The server already returned the matches for what was typed (by name, code,
+  // brand or model number), so show them as-is — re-filtering here would drop a
+  // model-number match the browser can't see.
+  const shown = styles
 
   const choose = async (style) => {
     setBusy(style.id)

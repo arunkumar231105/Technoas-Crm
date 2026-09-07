@@ -322,6 +322,17 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
   const totalSheets = isGangsheet ? items.reduce((s, i) => s + (Number(i.qty) || 0), 0) : 0
   const itemArtworkTotal = items.reduce((s, i) => s + itemArtworkCount(i), 0)
   const totalArts = Math.max(itemArtworkTotal, artworks.length)
+  // Artwork columns render only when there is artwork — an invoice with none
+  // should not carry empty "Artwork Front / Back" columns (same as Printshop).
+  const apparelHasFront = !isDtf && !isGangsheet && items.some((item, idx) => {
+    const art = artworks[idx]
+    return (art?.file_url && art.file_type !== 'pdf') || item.front_image
+  })
+  const apparelHasBack = !isDtf && !isGangsheet && items.some((item, idx) => {
+    const artBack = artworks[idx + items.length]
+    return (artBack?.file_url && artBack.file_type !== 'pdf') || item.back_image
+  })
+  const apparelCols = 7 + (apparelHasFront ? 1 : 0) + (apparelHasBack ? 1 : 0)
 
   const payMethod = titleCase(invoice.payment_method || invoice.payments?.[0]?.method)
   const billName = invoice.customer_name || invoice.supplier_name || quotation?.customer_name || quotation?.company_name || '—'
@@ -376,6 +387,8 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
     else dtfGroups.push({ desc: 'DTF Transfers', rate: Number(item.unit_price), rowSpan: 1, rows: [row] })
   })
   const dtfFlat = dtfGroups.flatMap((g, gi) => g.rows.map((row, ri) => ({ ...row, group: g, groupIdx: gi, rowIdx: ri })))
+  // DTF artwork-thumbnail column only when a transfer actually has an image.
+  const dtfHasImage = dtfFlat.some((r) => (r.art?.file_url && r.art.file_type !== 'pdf') || r.item.front_image || r.item.artwork_image)
 
   return (
     <div className="ps-invoice-print">
@@ -540,14 +553,14 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
               <thead><tr>
                 <th style={{ width: 40 }}>S.No</th>
                 <th style={{ minWidth: 110 }}>Item Description<br /><span style={{ fontSize: 8, opacity: 0.75 }}>(DTF Transfers)</span></th>
-                <th style={{ width: 90 }}>Artwork No</th><th style={{ width: 88 }}>Artwork Thumbnail</th>
+                <th style={{ width: 90 }}>Artwork No</th>{dtfHasImage && <th style={{ width: 88 }}>Artwork Thumbnail</th>}
                 <th style={{ width: 100 }}>Artwork Size<br />(IN)</th>
                 <th style={{ width: 82 }}>Qty<br />(Transfers)</th>
                 <th style={{ width: 76 }}>Rate<br />(USD)</th><th style={{ width: 82 }}>Amount<br />(USD)</th>
               </tr></thead>
               <tbody>
                 {dtfFlat.length === 0 ? (
-                  <tr><td colSpan={8} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items found</td></tr>
+                  <tr><td colSpan={dtfHasImage ? 8 : 7} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items found</td></tr>
                 ) : dtfFlat.map((r, sno) => {
                   const frontUrl = (r.art?.file_url && r.art.file_type !== 'pdf') ? r.art.file_url : (r.item.front_image ?? r.item.artwork_image ?? null)
                   return (
@@ -555,7 +568,7 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
                       <td style={{ fontWeight: 600, color: '#374151' }}>{sno + 1}</td>
                       {r.rowIdx === 0 && <td rowSpan={r.group.rowSpan} className="td-span td-desc">{r.group.desc || 'DTF Transfers'}</td>}
                       <td style={{ fontWeight: 600, color: '#374151', fontSize: 10.5 }}>{r.artNo}</td>
-                      <td><Art src={frontUrl} alt="front" empty="🖼" /></td>
+                      {dtfHasImage && <td><Art src={frontUrl} alt="front" empty="🖼" /></td>}
                       <td style={{ fontWeight: 500 }}>{r.sizeStr}</td>
                       <td style={{ fontWeight: 600, color: '#111827' }}>{r.item.qty}</td>
                       {r.rowIdx === 0 && <td rowSpan={r.group.rowSpan} className="td-span" style={{ fontWeight: 700, color: '#111827' }}>{money(r.group.rate)}</td>}
@@ -573,13 +586,14 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
                 <th style={{ width: 68 }}>Color</th>
                 <th style={{ width: 58 }}>Qty<br /><span style={{ fontSize: 8, opacity: 0.75 }}>(Shirts)</span></th>
                 <th style={{ width: 78 }}>Sizes<br /><span style={{ fontSize: 8, opacity: 0.75 }}>(Size Ratio)</span></th>
-                <th style={{ width: 70 }}>Artwork Front</th><th style={{ width: 70 }}>Artwork Back</th>
+                {apparelHasFront && <th style={{ width: 70 }}>Artwork Front</th>}
+                {apparelHasBack && <th style={{ width: 70 }}>Artwork Back</th>}
                 <th style={{ width: 74 }}>Unit Rate<br />({currency})</th>
                 <th style={{ width: 74 }}>Amount<br />({currency})</th>
               </tr></thead>
               <tbody>
                 {items.length === 0 ? (
-                  <tr><td colSpan={9} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items found</td></tr>
+                  <tr><td colSpan={apparelCols} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items found</td></tr>
                 ) : items.map((item, idx) => {
                   const art = artworks[idx] ?? null
                   const artBack = artworks[idx + items.length] ?? null
@@ -602,8 +616,8 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
                         <div style={{ color: '#64748b', fontSize: 8.5 }}>pcs</div>
                       </td>
                       <td style={{ fontSize: 10, fontWeight: 600 }}>{item.sizes || '—'}</td>
-                      <td><Art src={frontUrl} alt="front" /></td>
-                      <td><Art src={backUrl} alt="back" /></td>
+                      {apparelHasFront && <td><Art src={frontUrl} alt="front" /></td>}
+                      {apparelHasBack && <td><Art src={backUrl} alt="back" /></td>}
                       <td style={{ fontWeight: 500 }}>{rateIn(item.unit_price, currency)}</td>
                       <td style={{ fontWeight: 700 }}>{money(item.amount)}</td>
                     </tr>
@@ -616,7 +630,7 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
           {/* ══ STATS BAR ══ */}
           <table className="stats-bar"><tbody><tr>
             <td style={{ width: '25%' }}><div className="stat-cell"><div className="stat-icon">{isGangsheet ? '🗂' : '👕'}</div><div><div className="stat-lbl">{isGangsheet ? 'Gangsheet Sizes' : 'Total Items'}</div><div className="stat-val">{isDtf ? dtfGroups.length : items.length}</div></div></div></td>
-            <td style={{ width: '25%' }}><div className="stat-cell"><div className="stat-icon">🖼</div><div><div className="stat-lbl">Total Artworks</div><div className="stat-val">{totalArts}</div></div></div></td>
+            {totalArts > 0 && <td style={{ width: '25%' }}><div className="stat-cell"><div className="stat-icon">🖼</div><div><div className="stat-lbl">Total Artworks</div><div className="stat-val">{totalArts}</div></div></div></td>}
             <td style={{ width: '25%' }}><div className="stat-cell"><div className="stat-icon">📦</div><div><div className="stat-lbl">{isGangsheet ? 'Total Sheets' : isDtf ? 'Total Qty (Transfers)' : 'Total Qty'}</div><div className="stat-val">{isGangsheet ? totalSheets : totalQty}{!isDtf && !isGangsheet && ' pcs'}</div></div></div></td>
             <td style={{ width: '25%' }}><div className="stat-cell"><div className="stat-icon">🧮</div><div><div className="stat-lbl">Items Total</div><div className="stat-val">{money(itemsOnly)}</div></div></div></td>
           </tr></tbody></table>
