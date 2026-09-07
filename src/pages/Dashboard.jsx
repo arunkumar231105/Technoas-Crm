@@ -1573,8 +1573,8 @@ export default function Dashboard() {
         <ManageFlagsModal flags={flags} onClose={() => setManageFlagsOpen(false)} onChanged={loadFlags} />
       )}
       {artOpen && currentId && (
-        <ArtworkPicker cid={currentId} name={conv?.name} onClose={() => setArtOpen(false)}
-          onSend={(dataUrl, fileName) => sendAssetImage(dataUrl, fileName, draft.trim()) } onSent={() => setDraft('')} />
+        <ArtworkPicker cid={currentId} name={conv?.name} caption={draft.trim()} onClose={() => setArtOpen(false)}
+          onSend={(dataUrl, fileName, cap) => sendAssetImage(dataUrl, fileName, cap)} onSent={() => setDraft('')} />
       )}
     </div>
   )
@@ -1605,11 +1605,13 @@ function ArtThumb({ src, alt }) {
   )
 }
 
-function ArtworkPicker({ cid, name, onClose, onSend, onSent }) {
+function ArtworkPicker({ cid, name, caption, onClose, onSend, onSent }) {
   const toast = useToast()
   const [state, setState] = useState({ loading: true, folder: null, assets: [], reason: '' })
   const [tab, setTab] = useState(null)
-  const [busy, setBusy] = useState(null)
+  const [sel, setSel] = useState(() => new Set())   // chuni hui images (path se)
+  const [sending, setSending] = useState(false)
+  const [doneCount, setDoneCount] = useState(0)
 
   useEffect(() => {
     let live = true
@@ -1621,10 +1623,10 @@ function ArtworkPicker({ cid, name, onClose, onSend, onSent }) {
   }, [cid])
 
   useEffect(() => {
-    const esc = (e) => { if (e.key === 'Escape') onClose() }
+    const esc = (e) => { if (e.key === 'Escape' && !sending) onClose() }
     window.addEventListener('keydown', esc)
     return () => window.removeEventListener('keydown', esc)
-  }, [onClose])
+  }, [onClose, sending])
 
   const counts = {}
   state.assets.forEach((a) => { counts[a.type] = (counts[a.type] || 0) + 1 })
@@ -1634,22 +1636,40 @@ function ArtworkPicker({ cid, name, onClose, onSend, onSent }) {
   const tok = encodeURIComponent(getToken() || '')
   const thumbOf = (a) => `/api/chat-artwork-thumb?path=${encodeURIComponent(a.path)}&t=${tok}`
 
-  const send = async (a) => {
-    if (busy) return
-    setBusy(a.path)
-    try {
-      const res = await fetch(`/api/chat-artwork-image?path=${encodeURIComponent(a.path)}&t=${tok}`)
-      if (!res.ok) throw new Error(res.status === 404 ? 'Image is still being prepared - try again in a moment' : 'Could not prepare the image')
-      const blob = await res.blob()
-      const dataUrl = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob) })
-      await onSend(dataUrl, a.name)
-      onSent?.()
-      onClose()
-    } catch (e) { toast(e.message || 'Send failed', 'error') } finally { setBusy(null) }
+  const toggle = (a) => setSel((s) => {
+    const n = new Set(s)
+    if (n.has(a.path)) n.delete(a.path); else n.add(a.path)
+    return n
+  })
+  const selectAllHere = () => setSel((s) => { const n = new Set(s); rows.forEach((a) => n.add(a.path)); return n })
+  const clearSel = () => setSel(new Set())
+
+  // Chuni hui images ek-ek karke bhejo. Caption sirf PEHLI ke saath jata hai
+  // (jaise attach queue karti hai), warna har image par wahi text repeat hota.
+  const sendSelected = async () => {
+    const picks = state.assets.filter((a) => sel.has(a.path))
+    if (!picks.length || sending) return
+    setSending(true); setDoneCount(0)
+    let sent = 0, failed = 0, firstErr = ''
+    for (const a of picks) {
+      try {
+        const res = await fetch(`/api/chat-artwork-image?path=${encodeURIComponent(a.path)}&t=${tok}`)
+        if (!res.ok) throw new Error(res.status === 404 ? 'still being prepared' : `could not prepare (${res.status})`)
+        const blob = await res.blob()
+        const dataUrl = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob) })
+        await onSend(dataUrl, a.name, sent === 0 ? (caption || '') : '')
+        sent++; setDoneCount(sent)
+      } catch (e) { failed++; if (!firstErr) firstErr = e.message || 'failed' }
+    }
+    setSending(false)
+    if (sent) onSent?.()
+    if (failed) toast(`${sent} sent · ${failed} failed — ${firstErr}`, 'error')
+    else toast(`${sent} ${sent === 1 ? 'image' : 'images'} sent to chat`, 'success')
+    if (sent) onClose()
   }
 
   return (
-    <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-900/50 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-900/50 p-4" onClick={() => { if (!sending) onClose() }}>
       <div onClick={(e) => e.stopPropagation()}
         className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-2xl">
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
@@ -1657,7 +1677,7 @@ function ArtworkPicker({ cid, name, onClose, onSend, onSent }) {
             <h3 className="text-sm font-bold">🎨 Artwork</h3>
             <div className="truncate text-[11px] text-slate-500">{name || 'Customer'}{state.folder ? ` · ${state.folder}` : ''}</div>
           </div>
-          <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100" aria-label="Close">✕</button>
+          <button onClick={onClose} disabled={sending} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100 disabled:opacity-40" aria-label="Close">✕</button>
         </div>
 
         {tabs.length > 1 && (
@@ -1670,8 +1690,14 @@ function ArtworkPicker({ cid, name, onClose, onSend, onSent }) {
             ))}
           </div>
         )}
-        <div className="border-b border-slate-100 bg-fuchsia-50/60 px-4 py-1.5 text-[11px] text-fuchsia-700">
-          Click an image to send it to this customer. Anything typed in the box goes with it as the caption.
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-fuchsia-50/60 px-4 py-1.5 text-[11px] text-fuchsia-700">
+          <span>Tick the images you want, then press <strong>Send to Chat</strong>. Text in the box goes with the first one.</span>
+          {!!rows.length && (
+            <span className="flex shrink-0 items-center gap-2">
+              <button onClick={selectAllHere} className="font-semibold underline hover:text-fuchsia-900">Select all ({rows.length})</button>
+              {sel.size > 0 && <button onClick={clearSel} className="font-semibold text-slate-500 underline hover:text-slate-700">Clear</button>}
+            </span>
+          )}
         </div>
 
         <div className="nice-scroll min-h-0 flex-1 overflow-y-auto p-3">
@@ -1681,20 +1707,35 @@ function ArtworkPicker({ cid, name, onClose, onSend, onSent }) {
           )}
           {!state.loading && !!rows.length && (
             <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(120px,1fr))]">
-              {rows.map((a) => (
-                <button key={a.path} onClick={() => send(a)} disabled={!!busy} title={`${a.sub}/${a.name}`}
-                  className="group text-left disabled:opacity-60">
-                  <div className="relative">
-                    <ArtThumb src={thumbOf(a)} alt={a.name} />
-                    {busy === a.path && (
-                      <div className="absolute inset-0 grid place-items-center rounded-md bg-white/70 text-[10px] font-bold text-fuchsia-700">Sending…</div>
-                    )}
-                  </div>
-                  <div className="mt-0.5 truncate text-[9px] font-medium text-slate-600 group-hover:text-fuchsia-700">{a.name}</div>
-                </button>
-              ))}
+              {rows.map((a) => {
+                const on = sel.has(a.path)
+                return (
+                  <button key={a.path} onClick={() => toggle(a)} disabled={sending} title={`${a.sub}/${a.name}`}
+                    className="group text-left disabled:opacity-60">
+                    <div className={`relative rounded-md ${on ? 'ring-2 ring-fuchsia-500' : ''}`}>
+                      <ArtThumb src={thumbOf(a)} alt={a.name} />
+                      <span className={`absolute left-1 top-1 grid h-4 w-4 place-items-center rounded border text-[10px] font-bold ${on ? 'border-fuchsia-600 bg-fuchsia-600 text-white' : 'border-slate-300 bg-white/90 text-transparent'}`}>✓</span>
+                    </div>
+                    <div className={`mt-0.5 truncate text-[9px] font-medium ${on ? 'text-fuchsia-700' : 'text-slate-600'}`}>{a.name}</div>
+                  </button>
+                )
+              })}
             </div>
           )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-2.5">
+          <span className="text-[11px] font-semibold text-slate-500">
+            {sending ? `Sending ${doneCount}/${sel.size}…` : `${sel.size} selected`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button onClick={onClose} disabled={sending}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">Cancel</button>
+            <button onClick={sendSelected} disabled={sending || !sel.size}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-fuchsia-600 px-4 py-1.5 text-[12px] font-bold text-white hover:bg-fuchsia-700 disabled:opacity-50">
+              {sending ? 'Sending…' : `➤ Send to Chat${sel.size ? ` (${sel.size})` : ''}`}
+            </button>
+          </div>
         </div>
       </div>
     </div>
