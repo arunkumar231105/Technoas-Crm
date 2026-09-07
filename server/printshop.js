@@ -184,6 +184,10 @@ function prefillFromBundle(bundle, conv, overlay = {}) {
     estimated_shipping: q.shipping_charges ?? s.estimated_shipping_cost ?? 0,
     rush_services: q.quote_rush_services ?? 0,
     discount: q.discount ?? 0,
+    packaging: q.packaging_charges ?? 0,
+    // Payment terms/method: form inhe pehle hardcode karta tha, ab prefill se aate hain.
+    payment_terms: str(q.payment_terms || l.payment_terms),
+    payment_method: str(q.payment_method || l.payment_method),
     // Rows the panel already captured, in the Printshop form's own row shapes
     rows: rows.map((r) => ({
       quote_type: r.quote_type || orderType,
@@ -386,6 +390,43 @@ export function printshopRoutes({ authRequired }) {
       method: 'POST',
       body: { agent_email: req.user?.email || '' },
     }) })
+  }))
+
+  /* ── Advance / direct payment links (no invoice behind them) ───────────────
+     The exact same thing Printshop's own "Generate Payment Link" screen does:
+     the amount is fixed and computed on Printshop's side (item + shipping), the
+     link is recorded against the customer, and paying it writes a real payment
+     into Printshop's ledger via the Stripe webhook. We only pass the fields
+     through — no money maths happen here. */
+  router.post('/payment-links/advance', wrap(async (req, res) => {
+    const { customerId, itemAmount, shippingAmount, currency, description } = req.body || {}
+    res.json({ data: await printshop('/api/payment-links/service/advance', {
+      method: 'POST',
+      body: {
+        customerId,
+        itemAmount: Number(itemAmount) || 0,
+        shippingAmount: Number(shippingAmount) || 0,
+        currency: currency || 'USD',
+        description: description || null,
+        createdBy: null,
+      },
+    }) })
+  }))
+
+  // A customer's advance links, read straight from Printshop's own table, so the
+  // panel can show which were paid. The URL token is shown once at creation and
+  // is not recoverable, so old links list their amount + status, not a copyable
+  // link — the same as Printshop's own screen.
+  router.get('/payment-links/advance', wrap(async (req, res) => {
+    const customerId = req.query.customer_id
+    if (!customerId) return res.json({ data: [] })
+    const { rows } = await dbQuery(
+      `SELECT id, amount, item_amount, shipping_amount, currency, description,
+              status, paid_at, created_at
+         FROM public.payment_links
+        WHERE customer_id = $1 AND invoice_id IS NULL AND status <> 'void'
+        ORDER BY created_at DESC LIMIT 50`, [customerId])
+    res.json({ data: rows })
   }))
 
   /* ── Sales orders ──────────────────────────────────────────────────────── */

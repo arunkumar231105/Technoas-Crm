@@ -2615,21 +2615,42 @@ STRICT RULES:
 - If something is not in the summary, LEAVE THE KEY OUT entirely. Do not guess and do not write "N/A".
 - Money values are plain numbers (no currency symbols, no commas).
 
-Return ONLY a json object with any of these keys that the summary actually supports:
+Return ONLY a json object with any of these keys that the summary actually supports.
+LEAVE OUT every key the summary does not state - do not guess, do not write "N/A", do not
+invent an address or a price. Money values are plain numbers.
+
 {
-  "currency": "USD",
-  "estimated_value": 0,
-  "discount": 0,
-  "subtotal": 0,
-  "quote_rush_services": 0,
-  "shipping_charges": 0,
-  "quote_tax_pct": 0,
-  "quote_tax": 0,
-  "grand_total": 0,
+  "line_items": [],
   "customer_requirement_summary": "one short paragraph of what the customer wants",
   "quote_notes": "delivery / deadline / special instructions worth keeping on the quote",
-  "line_items": []
+
+  "shipping_charges": 0,
+  "quote_rush_services": 0,
+  "packaging_charges": 0,
+  "discount": 0,
+  "grand_total": 0,
+
+  "required_delivery_date": "YYYY-MM-DD",
+  "shipping_address": "street line only",
+  "shipping_city": "",
+  "shipping_state": "two-letter state or full name as written",
+  "shipping_country": "",
+  "shipping_postcode": "ZIP",
+  "billing_address": "",
+
+  "business_name": "company name if the customer gave one",
+  "email": "",
+  "phone": "",
+  "whatsapp": "",
+
+  "payment_terms": "e.g. Advance, 50% advance, Due on Receipt - only if stated",
+  "payment_method": "e.g. Zelle, Bank Transfer, CashApp - only if stated",
+  "internal_notes": "anything the team should know that is NOT for the customer"
 }
+
+If the summary gives one delivery line like "33 Weaver Street, Buchanan GA 30113", split it:
+shipping_address "33 Weaver Street", shipping_city "Buchanan", shipping_state "GA",
+shipping_postcode "30113". If only a city/ZIP is known, fill just those.
 
 line_items: one row per distinct product line. Pick the row shape by what was ordered:
 - Custom printed apparel (t-shirts, hoodies, etc.):

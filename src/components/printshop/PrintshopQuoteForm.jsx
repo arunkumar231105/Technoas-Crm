@@ -419,8 +419,8 @@ export function PrintshopQuoteForm({
   const [otherCharges, setOtherCharges] = useState(INITIAL_CHARGES)
   const [customerNotes, setCustomerNotes] = useState(p.customer_notes || '')
   const [internalNotes, setInternalNotes] = useState(p.internal_notes || '')
-  const [paymentTerms, setPaymentTerms] = useState('Due on Receipt')
-  const [paymentMethod, setPaymentMethod] = useState('Bank Transfer')
+  const [paymentTerms, setPaymentTerms] = useState(p.payment_terms || 'Due on Receipt')
+  const [paymentMethod, setPaymentMethod] = useState(p.payment_method || 'Bank Transfer')
   const [saving, setSaving] = useState(false)
 
   // The rows the chat already produced, in the shape each tab's table wants.
@@ -452,10 +452,12 @@ export function PrintshopQuoteForm({
     const ship = Number(p.estimated_shipping || 0)
     const rush = Number(p.rush_services || 0)
     const disc = Number(p.discount || 0)
-    if (ship || rush || disc) {
+    const pack = Number(p.packaging || 0)
+    if (ship || rush || disc || pack) {
       setOtherCharges((prev) => prev.map((c) =>
         c.key === 'shipping' && ship ? { ...c, enabled: true, quotedCost: ship }
         : c.key === 'artwork' && rush ? { ...c, enabled: true, quotedCost: rush }
+        : c.key === 'packaging' && pack ? { ...c, enabled: true, quotedCost: pack }
         : c.key === 'discount' && disc ? { ...c, enabled: true, quotedCost: Math.abs(disc) }
         : c))
     }
