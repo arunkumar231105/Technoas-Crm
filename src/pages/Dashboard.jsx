@@ -637,6 +637,26 @@ export default function Dashboard() {
     return () => window.removeEventListener('mousedown', h)
   }, [reactPickerFor])
 
+  // Message CRM (aur Chatwoot) se hatao. Meta par wo customer ke paas rahega —
+  // Meta business ko apna bheja message unsend karne ka API deta hi nahi, isliye
+  // confirm me yeh saaf likha hai (warna agent samjhega customer ke phone se ud gaya).
+  const deleteMessage = async (m) => {
+    const warn = [
+      'Delete this message from the CRM (and Chatwoot)?',
+      '',
+      'It will STILL be visible to the customer - Meta gives no way to unsend it.',
+      'To remove it there, unsend it in Messenger/Instagram yourself.',
+    ].join(String.fromCharCode(10))
+    if (!window.confirm(warn)) return
+    try {
+      const r = await api.del(`/api/messages/${encodeURIComponent(m.id)}`)
+      setMessages((xs) => xs.filter((x) => String(x.id) !== String(m.id)))
+      setPending((p) => p.filter((x) => String(x.id) !== String(m.id)))
+      const cw = r?.chatwoot?.ok ? ' · removed from Chatwoot' : ''
+      toast(`Deleted from CRM${cw} — still visible to the customer`, 'success')
+    } catch (e) { toast(e.message || 'Delete failed', 'error') }
+  }
+
   // Per-message hover toolbar (Meta jaisa): react · reply · (image par) download.
   const msgTools = (m) => {
     const img = (m.attachments || []).find((a) => a?.type === 'image')
@@ -656,6 +676,9 @@ export default function Dashboard() {
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             </button>
           )}
+          <button title="Delete from CRM" onClick={() => deleteMessage(m)} className={`${btn} hover:bg-rose-50 hover:text-rose-600`}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
         </div>
         {open && (
           <div className="absolute -top-10 left-1/2 z-20 flex -translate-x-1/2 gap-0.5 rounded-full bg-white px-1.5 py-1 shadow-lg ring-1 ring-slate-200">

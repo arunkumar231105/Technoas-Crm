@@ -46,7 +46,7 @@ import { vaultAssetsForFolder } from './artwork-vault.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
 import { listStyles, getStyle } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
-import { cwEnabled, cwShadowMode, cwSendEnabled, cwStoreShadow, cwSendMessage, cwSendToPsid, cwSendFileToPsid, cwConvForPsid, cwShadowStats, cwReconcile, startChatwootReconcile, cwInstagramConversations, cwContactAvatars } from './chatwoot.js'
+import { cwEnabled, cwShadowMode, cwSendEnabled, cwStoreShadow, cwSendMessage, cwSendToPsid, cwSendFileToPsid, cwConvForPsid, cwShadowStats, cwReconcile, startChatwootReconcile, cwInstagramConversations, cwContactAvatars, cwDeleteMessage } from './chatwoot.js'
 import { tmConfigured, tmBaseUrl, tmHealth, tmStats, tmListTasks, tmCreateTask, tmUsers, tmTask, tmTransition, tmComment, tmRemind, tmNotifications } from './taskmgmt.js'
 import { startDecoinksEventBridge } from './decoinks-events.js'
 import { randomUUID, createHash } from 'node:crypto'
@@ -3873,6 +3873,34 @@ app.get('/api/lead-artwork-thumb', authImg, async (req, res) => {
     res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=86400'); res.end(buf)
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
+// ── Message delete ─────────────────────────────────────────────────────────────
+// CRM (aur Chatwoot) se message + uske artworks hata deta hai.
+// SAAF baat: customer ke phone se message NAHI hatega — Meta business ko apna bheja
+// message unsend karne ka koi API deta hi nahi. Response me `meta` isi ko batata hai.
+app.delete('/api/messages/:id', authRequired, async (req, res) => {
+  const id = String(req.params.id || '')
+  const msg = getAll('messages').find((m) => String(m.id) === id)
+  if (!msg) return res.status(404).json({ error: 'message not found' })
+  if (!requireConvAccess(msg.conversation_id, req, res)) return
+  try {
+    const chatwoot = await cwDeleteMessage(id).catch((e) => ({ ok: false, reason: e.message }))
+
+    // Is message ke saath aayi/gayi files bhi hata do (bytes + row).
+    let artworks = 0
+    try {
+      const r = await dbQuery(
+        `DELETE FROM app.customer_artwork WHERE message_ref = $1 OR message_ref LIKE $1 || '#%'`, [id])
+      artworks = r.rowCount || 0
+    } catch (e) { console.warn('[msg-delete] artwork cleanup:', e.message) }
+
+    remove('messages', id)
+    logActivity({ action: 'message_deleted', userId: req.user?.id, userName: agentName(req),
+      conversationRef: msg.conversation_id, detail: (msg.text || '').slice(0, 200), ip: clientIp(req) })
+    broadcast({ type: 'message_deleted', conversationId: msg.conversation_id, messageId: id })
+    res.json({ ok: true, artworks, chatwoot, meta: { deleted: false, reason: 'Meta has no API to unsend a business message' } })
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+
 // ── Chat composer ka Artwork picker ────────────────────────────────────────────
 // Design Studio ke vault (decoinks DB) se is customer ki SAARI images — Artwork /
 // Mockup / Reference / Sent / Gangsheet — taaki agent chat se hi bhej sake.

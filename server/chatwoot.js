@@ -306,3 +306,34 @@ export async function cwShadowStats() {
     FROM public.chatwoot_shadow_messages`)
   return r.rows[0]
 }
+
+// ── Message delete ──────────────────────────────────────────────────────────────
+// CRM se message hatate waqt Chatwoot ke inbox se bhi hata do, taaki dono jagah ek
+// jaisa dikhe. NOTE: isse customer ke phone se message NAHI hatta — Meta business ko
+// apna bheja message unsend karne ka koi API deta hi nahi (na Messenger, na Instagram).
+// sourceId = Meta ka message id (m_...), jo CRM me message ka legacy_id hai.
+export async function cwDeleteMessage(sourceId) {
+  if (!cwEnabled()) return { ok: false, reason: 'chatwoot disabled' }
+  if (!ACCOUNT || !TOKEN) return { ok: false, reason: 'chatwoot not configured' }
+  const id = String(sourceId || '').trim()
+  if (!id) return { ok: false, reason: 'no source id' }
+  let row
+  try {
+    await cwEnsureTable()
+    const r = await pool.query(
+      `SELECT chatwoot_message_id, chatwoot_conversation_id
+         FROM public.chatwoot_shadow_messages
+        WHERE source_id = $1 AND chatwoot_conversation_id IS NOT NULL
+        ORDER BY id DESC LIMIT 1`, [id])
+    row = r.rows[0]
+  } catch (e) { return { ok: false, reason: `lookup failed: ${e.message}` } }
+  if (!row) return { ok: false, reason: 'not in chatwoot' }
+
+  try {
+    const url = `${BASE}/api/v1/accounts/${ACCOUNT}/conversations/${row.chatwoot_conversation_id}/messages/${row.chatwoot_message_id}`
+    const r = await fetch(url, { method: 'DELETE', headers: { api_access_token: TOKEN }, signal: AbortSignal.timeout(20000) })
+    // 404 = wahan pehle se nahi hai; hamare liye kaam ho chuka.
+    if (!r.ok && r.status !== 404) return { ok: false, reason: `chatwoot ${r.status}` }
+    return { ok: true, chatwoot_message_id: Number(row.chatwoot_message_id) }
+  } catch (e) { return { ok: false, reason: e.message } }
+}
