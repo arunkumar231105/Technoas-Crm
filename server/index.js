@@ -2652,13 +2652,11 @@ If the summary gives one delivery line like "33 Weaver Street, Buchanan GA 30113
 shipping_address "33 Weaver Street", shipping_city "Buchanan", shipping_state "GA",
 shipping_postcode "30113". If only a city/ZIP is known, fill just those.
 
-line_items: one row per distinct product line. Pick the row shape by what was ordered:
+line_items: the ORDERED GOODS only. Pick the row shape by what was ordered:
 - Custom printed apparel (t-shirts, hoodies, etc.):
   { "quote_type": "apparel", "item_type": "garment", "category": "T-Shirt", "item_name": "...",
     "brand_style": "", "color": "", "size": "", "print_method": "DTF", "print_location": "",
     "quantity": 1, "unit_price": 0, "amount": 0 }
-  Make ONE row per colour+size combination when the summary gives a size breakdown
-  (e.g. Black S x10, Black M x10 -> two rows), so the quantities add up to the total.
 - DTF transfers (sheets/transfers sold by size):
   { "quote_type": "dtf", "item_type": "printing", "artwork_no": "", "width": 0, "height": 0,
     "quantity": 1, "unit_price": 0, "amount": 0 }
@@ -2666,8 +2664,31 @@ line_items: one row per distinct product line. Pick the row shape by what was or
   { "quote_type": "gangsheet", "item_type": "printing", "sheet_size": "", "artwork_count": 1,
     "quantity": 1, "unit_price": 0, "amount": 0 }
 
-All rows in one quote must use the SAME quote_type. Set unit_price/amount to 0 when the summary
-has no price — the agent prices it. amount = quantity x unit_price when both are known.
+NEVER make a line item out of shipping, delivery, freight, rush, packaging or a discount.
+Those are NOT goods. They belong in shipping_charges / quote_rush_services / packaging_charges /
+discount. A row called "Shipping Cost" is always wrong.
+
+HOW TO SPLIT THE ROWS - follow in this order:
+1. If the summary gives a per-colour AND a per-size breakdown that agree, make one row per
+   colour+size (White S x2, White M x2, Black S x2 ...). Row quantities must add up to the total.
+2. If only colours are given with quantities, make one row per colour (White x5, Black x5).
+3. If only sizes are given with quantities, make one row per size.
+4. If the colour totals and the size totals CONTRADICT each other, do NOT invent a matrix and do
+   NOT pick one silently: split by whatever the summary calls the CONFIRMED total, and state the
+   contradiction in quote_notes so the agent fixes it.
+One row for the whole order is only acceptable when the summary gives no colour and no size split.
+
+PRICING - never round, never invent:
+- If the summary gives a unit price, use it.
+- If it gives a total for the goods and a total quantity, set unit_price = goods total / quantity
+  ONLY when that divides exactly (112 / 10 = 11.20 is fine). If it does not divide exactly, leave
+  unit_price 0 and put the agreed total in quote_notes.
+- The goods total EXCLUDES shipping. "$112 plus shipping, shipping $20, total $132" means
+  unit_price from 112, shipping_charges 20 - never fold shipping into the item price.
+- amount = quantity x unit_price when both are known, otherwise 0.
+
+All rows in one quote must use the SAME quote_type. Leave unit_price/amount 0 when the summary
+has no price - the agent prices it.
 
 The quotation form has no separate print columns, so put the print method and placement INSIDE
 item_name, e.g. "Black T-shirt - DTF front + back". Anything else worth keeping (deadline,
