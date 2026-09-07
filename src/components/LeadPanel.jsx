@@ -1245,6 +1245,7 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohCfgOpen, setOhCfgOpen] = useState(false)   // prompt + model editor khula hai?
   const [ohCfgSaving, setOhCfgSaving] = useState(false)
   const [ohConverting, setOhConverting] = useState(false)   // Convert to Quotation chal raha hai
+  const [quoteOpen, setQuoteOpen] = useState(0)   // bump = Quote tab ka form khol do
   const [ohCount, setOhCount] = useState(0)           // is chat ki summary kitni baar generate hui
   const [ohShort, setOhShort] = useState('')          // chhoti, bhejne wali summary
   const [ohShortEdit, setOhShortEdit] = useState(false)
@@ -1295,7 +1296,7 @@ export default function LeadPanel({ conv, onClose }) {
       const q = r?.quote
       if (!q || !Object.keys(q).length) { toast('Nothing in the summary could be turned into quote fields', 'error'); return }
       await psLead.refreshPrefill(q)
-      setOhFilledQuote(true); setTab('quote')
+      setOhFilledQuote(true); setQuoteOpen((n) => n + 1); setTab('quote')
       toast('Quote filled from the order summary', 'success')
     } catch (e) { toast(e.message || 'Convert failed', 'error') } finally { setOhConverting(false) }
   }
@@ -1980,7 +1981,7 @@ export default function LeadPanel({ conv, onClose }) {
             the chat and the AI captured still arrives here, as the values this
             form opens with. */}
         {tab === 'quote' && (
-          <PrintshopQuoteTab conversationId={cid} lead={psLead} notify={toast}
+          <PrintshopQuoteTab conversationId={cid} lead={psLead} notify={toast} openCompose={quoteOpen}
             onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
         )}
 

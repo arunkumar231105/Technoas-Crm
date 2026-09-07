@@ -291,11 +291,15 @@ export function PrintshopCustomerTab({ conversationId, lead, onGoToQuote, notify
 
 /* ── Quote tab ────────────────────────────────────────────────────────────── */
 
-export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
+export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify, openCompose }) {
   const [preview, setPreview] = useState(null)   // the quote being previewed
   const [sending, setSending] = useState(false)
   // A saved quote is finished; the form is only shown while writing a new one.
   const [composing, setComposing] = useState(false)
+
+  // "Convert to Quotation" ne prefill bhar diya — form KHOLO bhi, warna agent
+  // sirf quotations ki list par pahunchta tha aur lagta tha kuch hua hi nahi.
+  useEffect(() => { if (openCompose) setComposing(true) }, [openCompose])
 
   // A customer with no quotations yet goes straight to the form — there is
   // nothing to list, and one click less is one click less.
