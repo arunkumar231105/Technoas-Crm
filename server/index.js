@@ -30,6 +30,10 @@ const osModel = () => {
   return saved && availableModels().some((m) => m.id === saved) ? saved : ORDER_SUMMARY_MODEL()
 }
 // Har conversation ke liye "summary kitni baar generate hui" — har generate par +1.
+// Missing-list bhejte waqt sabse upar ki ek line (settings se badli ja sakti hai).
+const OS_MISSING_INTRO_DEFAULT = 'please send this'
+const osMissingIntro = () => String(getSetting('order_summary_missing_intro') ?? '').trim() || OS_MISSING_INTRO_DEFAULT
+
 const osCounts = () => (getSetting('order_summary_counts') || {})
 const osCount = (cid) => Number(osCounts()[String(cid)] || 0)
 async function bumpOsCount(cid) {
@@ -2575,6 +2579,8 @@ app.get('/api/order-summary/config', authRequired, (req, res) => {
     default_prompt: ORDER_SUMMARY_SYSTEM,
     model: osModel(),
     models: availableModels(),
+    missing_intro: osMissingIntro(),
+    default_missing_intro: OS_MISSING_INTRO_DEFAULT,
     count: req.query.cid ? osCount(req.query.cid) : 0,   // is chat ki summary kitni baar bani
   })
 })
@@ -2590,8 +2596,14 @@ app.put('/api/order-summary/config', authRequired, async (req, res) => {
     if (m && !availableModels().some((x) => x.id === m)) return res.status(400).json({ error: `unknown model: ${m}` })
     if (m) setSetting('order_summary_model', m); else deleteSetting('order_summary_model')
   }
+  if (b.missing_intro !== undefined) {
+    const t = String(b.missing_intro || '').trim()
+    if (t) setSetting('order_summary_missing_intro', t); else deleteSetting('order_summary_missing_intro')
+  }
   await flush()
-  res.json({ prompt: osPrompt(), is_custom: !!String(getSetting('order_summary_prompt') || '').trim(), model: osModel(), models: availableModels() })
+  res.json({ prompt: osPrompt(), is_custom: !!String(getSetting('order_summary_prompt') || '').trim(),
+    model: osModel(), models: availableModels(),
+    missing_intro: osMissingIntro(), default_missing_intro: OS_MISSING_INTRO_DEFAULT })
 })
 
 // Convert to Quotation — approved Order Summary ko Quote form ke fields me badlo.

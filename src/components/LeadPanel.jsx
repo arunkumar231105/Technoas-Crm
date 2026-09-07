@@ -1250,6 +1250,7 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohShortEdit, setOhShortEdit] = useState(false)
   const [ohShortDraft, setOhShortDraft] = useState('')
   const [ohMissing, setOhMissing] = useState([])       // quote ke liye jo cheezein missing hain
+  const [ohMissSel, setOhMissSel] = useState(() => new Set())   // missing me se kaunse bhejne hain
 
   const cid = conv?.id
   const toast = useToast()
@@ -1320,6 +1321,7 @@ export default function LeadPanel({ conv, onClose }) {
       setOhSummary(s)
       setOhShort(r?.short || '')
       setOhMissing(Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : [])
+      setOhMissSel(new Set())
       if (r?.count != null) setOhCount(Number(r.count) || 0)   // har generate par +1
       try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
       // The structured details of this latest order go straight into the Quote
@@ -1345,6 +1347,25 @@ export default function LeadPanel({ conv, onClose }) {
     try { if (cid) { v ? localStorage.setItem('oh-' + cid, v) : localStorage.removeItem('oh-' + cid) } } catch { /* ignore */ }
   }
   // Send the order summary into the customer's conversation as a message.
+  // Chuni hui missing cheezein ek message me: settings wali ek line + numbered sawaal.
+  const missingMessage = () => {
+    const picks = ohMissing.filter((_, i) => ohMissSel.has(i))
+    const intro = (ohCfg?.missing_intro || 'please send this').trim()
+    const lines = picks.map((m, i) => `${i + 1}. ${m.customer_question || m.reason || m.field}`)
+    return [intro, ...lines].join(String.fromCharCode(10))
+  }
+  const sendMissingToChat = async () => {
+    const text = missingMessage().trim()
+    if (!cid || !ohMissSel.size || !text) return
+    setOhSending(true)
+    try {
+      await api.post('/api/meta/send', { conversationId: cid, text, clientTs: Date.now(), clientId: `ordmiss-${Date.now()}` })
+      toast(`${ohMissSel.size} sent to the chat`, 'success')
+      setOhMissSel(new Set())
+    } catch (e) { toast(e?.message || 'Could not send', 'error') }
+    finally { setOhSending(false) }
+  }
+
   // Chhoti summary hi customer ko jaati hai (agent ne edit ki ho to wahi).
   const sendShortToChat = async () => {
     const text = (ohShort || '').trim()
@@ -1762,6 +1783,14 @@ export default function LeadPanel({ conv, onClose }) {
                   </select>
                 </label>
                 <label className="block">
+                  <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Line above the missing list</span>
+                  <input value={ohCfg?.missing_intro ?? ''} disabled={!ohCfg || ohCfgSaving}
+                    onChange={(e) => setOhCfg((c) => ({ ...(c || {}), missing_intro: e.target.value }))}
+                    onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== ohCfg?.default_missing_intro) saveOhCfg({ missing_intro: v }) }}
+                    placeholder="please send this"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50" />
+                </label>
+                <label className="block">
                   <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Order Summary prompt</span>
                   <textarea value={ohCfg?.prompt || ''} onChange={(e) => setOhCfg((c) => ({ ...(c || {}), prompt: e.target.value }))}
                     rows={14} spellCheck={false}
@@ -1847,20 +1876,50 @@ export default function LeadPanel({ conv, onClose }) {
               </div>
             </div>
           )}
-          {/* Jo cheezein quote ke liye abhi missing hain — summary ke NEECHE, alag. */}
+          {/* Jo cheezein quote ke liye abhi missing hain — summary ke NEECHE, alag.
+              Tick karo aur seedha customer ko bhej do. */}
           {!ohBusy && ohMissing.length > 0 && (
             <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
-              <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-amber-700">
-                Missing for the quote ({ohMissing.length})
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-amber-700">
+                  Missing for the quote ({ohMissing.length})
+                </span>
+                <span className="flex items-center gap-2 text-[11px]">
+                  <button onClick={() => setOhMissSel(new Set(ohMissing.map((_, i) => i)))}
+                    className="font-semibold text-amber-700 underline hover:text-amber-900">Select all</button>
+                  {ohMissSel.size > 0 && (
+                    <button onClick={() => setOhMissSel(new Set())} className="font-semibold text-slate-500 underline hover:text-slate-700">Clear</button>
+                  )}
+                </span>
               </div>
-              <ol className="list-decimal space-y-1 pl-4 text-[12px] leading-snug text-amber-900">
-                {ohMissing.map((m, i) => (
-                  <li key={i}>
-                    {m.customer_question || m.reason || m.field}
-                    {m.field && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">{m.field}</span>}
-                  </li>
-                ))}
-              </ol>
+              <div className="space-y-1">
+                {ohMissing.map((m, i) => {
+                  const on = ohMissSel.has(i)
+                  return (
+                    <label key={i} className={`flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 ${on ? 'bg-amber-100/70' : 'hover:bg-amber-100/40'}`}>
+                      <input type="checkbox" checked={on} onChange={() => setOhMissSel((s) => {
+                        const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n
+                      })} className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-600" />
+                      <span className="flex-1 text-[12px] leading-snug text-amber-900">
+                        {m.customer_question || m.reason || m.field}
+                        {m.field && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">{m.field}</span>}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+              {ohMissSel.size > 0 && (
+                <div className="mt-2 border-t border-amber-200 pt-2">
+                  <p className="mb-1.5 whitespace-pre-wrap rounded-md bg-white/70 px-2 py-1.5 text-[11px] leading-snug text-slate-600">{missingMessage()}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-amber-800">{ohMissSel.size} selected</span>
+                    <button onClick={sendMissingToChat} disabled={ohSending}
+                      className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50">
+                      {ohSending ? 'Sending…' : `➤ Send to Chat (${ohMissSel.size})`}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
