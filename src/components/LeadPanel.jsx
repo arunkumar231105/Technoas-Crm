@@ -1295,9 +1295,15 @@ export default function LeadPanel({ conv, onClose }) {
       const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}/to-quote`, { summary: ohSummary })
       const q = r?.quote
       if (!q || !Object.keys(q).length) { toast('Nothing in the summary could be turned into quote fields', 'error'); return }
-      await psLead.refreshPrefill(q)
+      const pre = await psLead.refreshPrefill(q)
       setOhFilledQuote(true); setQuoteOpen((n) => n + 1); setTab('quote')
-      toast('Quote filled from the order summary', 'success')
+      // Batao ki asal me kya bhara — warna pata hi nahi chalta ki kaam hua ya nahi.
+      const nRows = Array.isArray(pre?.rows) ? pre.rows.length : (q.line_items?.length || 0)
+      const bits = [nRows ? `${nRows} line ${nRows === 1 ? 'item' : 'items'}` : null,
+        pre?.customer_notes ? 'notes' : null,
+        Number(pre?.estimated_shipping) ? 'shipping' : null,
+        Number(pre?.discount) ? 'discount' : null].filter(Boolean)
+      toast(bits.length ? `Quote filled — ${bits.join(', ')}` : 'Quote opened, but the summary had nothing to fill', bits.length ? 'success' : 'error')
     } catch (e) { toast(e.message || 'Convert failed', 'error') } finally { setOhConverting(false) }
   }
 
@@ -1421,7 +1427,7 @@ export default function LeadPanel({ conv, onClose }) {
           // The Customer and Quote tabs are Printshop's forms now, so there is no
           // grid of CRM boxes for these to appear in. Hand them to Printshop's
           // prefill and the forms re-open filled with what the AI just read.
-          psLead.refreshPrefill({ ...vals, ...ai })
+          psLead.refreshPrefill({ ...vals, ...ai }).catch(() => {})   // best-effort
         }
         setExtracting(false)
       })

@@ -2646,7 +2646,11 @@ line_items: one row per distinct product line. Pick the row shape by what was or
     "quantity": 1, "unit_price": 0, "amount": 0 }
 
 All rows in one quote must use the SAME quote_type. Set unit_price/amount to 0 when the summary
-has no price — the agent prices it. amount = quantity x unit_price when both are known.`
+has no price — the agent prices it. amount = quantity x unit_price when both are known.
+
+The quotation form has no separate print columns, so put the print method and placement INSIDE
+item_name, e.g. "Black T-shirt - DTF front + back". Anything else worth keeping (deadline,
+delivery, special instructions) goes in quote_notes, otherwise it is lost.`
 
 app.post('/api/leads/order-summary/:id/to-quote', authRequired, async (req, res) => {
   if (!aiConfigured()) return res.status(400).json({ error: 'AI not configured' })

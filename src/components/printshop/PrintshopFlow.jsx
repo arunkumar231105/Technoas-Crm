@@ -106,7 +106,12 @@ export function usePrintshopLead(conversationId) {
       const prefill = await printshop.prefill(conversationId, overlay || {})
       setState((s) => ({ ...s, prefill }))
       setPrefillVersion((v) => v + 1)
-    } catch { /* keep the prefill we already have */ }
+      return prefill
+    } catch (e) {
+      // Pehle yeh error chup-chaap nigal liya jata tha — bridge fail hone par kuch
+      // fill nahi hota tha aur agent ko pata bhi nahi chalta tha ki kyun.
+      throw new Error(`Printshop prefill failed: ${e?.message || 'unknown error'}`)
+    }
   }, [conversationId])
 
   return { ...state, invoiceFromQuote, setInvoiceFromQuote, orderFromInvoice, setOrderFromInvoice, convertInvoice, setConvertInvoice, reload: load, reloadSilent, refreshPrefill, prefillVersion }
