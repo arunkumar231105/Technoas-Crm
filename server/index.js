@@ -2668,21 +2668,28 @@ NEVER make a line item out of shipping, delivery, freight, rush, packaging or a 
 Those are NOT goods. They belong in shipping_charges / quote_rush_services / packaging_charges /
 discount. A row called "Shipping Cost" is always wrong.
 
-HOW TO SPLIT THE ROWS - follow in this order:
-1. If the summary gives a per-colour AND a per-size breakdown that agree, make one row per
-   colour+size (White S x2, White M x2, Black S x2 ...). Row quantities must add up to the total.
-2. If only colours are given with quantities, make one row per colour (White x5, Black x5).
-3. If only sizes are given with quantities, make one row per size.
-4. If the colour totals and the size totals CONTRADICT each other, do NOT invent a matrix and do
-   NOT pick one silently: split by whatever the summary calls the CONFIRMED total, and state the
-   contradiction in quote_notes so the agent fixes it.
-One row for the whole order is only acceptable when the summary gives no colour and no size split.
+HOW TO SPLIT THE ROWS - one row per COLOUR + SIZE combination:
+That is the shape the quotation and the invoice use - "White S x1", "White M x1", "Black S x1" -
+NOT one row per colour, and NOT one row for the whole order.
+
+- A size breakdown is normally counted ACROSS ALL COLOURS. With White and Black ordered,
+  "Small x2" means one White Small and one Black Small. Split it that way so the row
+  quantities add up to the confirmed total.
+- If the summary lists sizes separately per colour, follow that exactly instead.
+- Make one row per colour ONLY when there is no size information at all.
+- Make a single row ONLY when there is neither colour nor size information.
+- If the size breakdown does not add up to the confirmed total, still build the colour+size
+  matrix, make the quantities add up to the CONFIRMED total, and state the discrepancy in
+  quote_notes so the agent can correct it. Do not silently drop to a colour-only split.
 
 PRICING - never round, never invent:
 - If the summary gives a unit price, use it.
 - If it gives a total for the goods and a total quantity, set unit_price = goods total / quantity
   ONLY when that divides exactly (112 / 10 = 11.20 is fine). If it does not divide exactly, leave
   unit_price 0 and put the agreed total in quote_notes.
+- SIZE SURCHARGES: larger sizes often cost more. If the chat says something like "3XL would cost
+  $1 more", give those rows the higher unit_price and leave the other rows at the base price, so
+  the row amounts still add up to the agreed goods total.
 - The goods total EXCLUDES shipping. "$112 plus shipping, shipping $20, total $132" means
   unit_price from 112, shipping_charges 20 - never fold shipping into the item price.
 - amount = quantity x unit_price when both are known, otherwise 0.
