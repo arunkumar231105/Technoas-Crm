@@ -553,21 +553,21 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
               <thead><tr>
                 <th style={{ width: 40 }}>S.No</th>
                 <th style={{ minWidth: 110 }}>Item Description<br /><span style={{ fontSize: 8, opacity: 0.75 }}>(DTF Transfers)</span></th>
-                <th style={{ width: 90 }}>Artwork No</th>{dtfHasImage && <th style={{ width: 88 }}>Artwork Thumbnail</th>}
-                <th style={{ width: 100 }}>Artwork Size<br />(IN)</th>
+                {dtfHasImage && <th style={{ width: 90 }}>Artwork No</th>}{dtfHasImage && <th style={{ width: 88 }}>Artwork Thumbnail</th>}
+                <th style={{ width: 100 }}>Size<br />(IN)</th>
                 <th style={{ width: 82 }}>Qty<br />(Transfers)</th>
                 <th style={{ width: 76 }}>Rate<br />(USD)</th><th style={{ width: 82 }}>Amount<br />(USD)</th>
               </tr></thead>
               <tbody>
                 {dtfFlat.length === 0 ? (
-                  <tr><td colSpan={dtfHasImage ? 8 : 7} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items found</td></tr>
+                  <tr><td colSpan={dtfHasImage ? 8 : 6} style={{ padding: 24, textAlign: 'center', color: '#9ca3af' }}>No items found</td></tr>
                 ) : dtfFlat.map((r, sno) => {
                   const frontUrl = (r.art?.file_url && r.art.file_type !== 'pdf') ? r.art.file_url : (r.item.front_image ?? r.item.artwork_image ?? null)
                   return (
                     <tr key={`${r.item.id}-${sno}`}>
                       <td style={{ fontWeight: 600, color: '#374151' }}>{sno + 1}</td>
                       {r.rowIdx === 0 && <td rowSpan={r.group.rowSpan} className="td-span td-desc">{r.group.desc || 'DTF Transfers'}</td>}
-                      <td style={{ fontWeight: 600, color: '#374151', fontSize: 10.5 }}>{r.artNo}</td>
+                      {dtfHasImage && <td style={{ fontWeight: 600, color: '#374151', fontSize: 10.5 }}>{r.artNo}</td>}
                       {dtfHasImage && <td><Art src={frontUrl} alt="front" empty="🖼" /></td>}
                       <td style={{ fontWeight: 500 }}>{r.sizeStr}</td>
                       <td style={{ fontWeight: 600, color: '#111827' }}>{r.item.qty}</td>

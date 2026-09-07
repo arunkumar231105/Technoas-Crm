@@ -580,9 +580,9 @@ function DtfTable({ items, artworks }) {
         <tr>
           <th style={{ width: 40 }}>S.No</th>
           <th className="left">Item Description<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(DTF Transfers)</span></th>
-          <th style={{ width: 90 }}>Artwork No</th>
+          {hasImage && <th style={{ width: 90 }}>Artwork No</th>}
           {hasImage && <th style={{ width: 100 }}>Artwork Thumbnail</th>}
-          <th style={{ width: 120 }}>Artwork Size<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(Width x Height)</span></th>
+          <th style={{ width: 120 }}>Size<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(Width x Height)</span></th>
           <th style={{ width: 70 }}>Qty</th>
           <th style={{ width: 80 }}>Rate<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(USD)</span></th>
           <th style={{ width: 90 }}>Amount<br /><span style={{ fontWeight: 400, fontSize: 8 }}>(USD)</span></th>
@@ -596,7 +596,7 @@ function DtfTable({ items, artworks }) {
               <div className="item-main">DTF Transfers</div>
               <div className="item-sub">Premium Quality DTF · Ready to Press · Full Color</div>
             </td>}
-            <td><span className="aw-no">{row.artNo}</span></td>
+            {hasImage && <td><span className="aw-no">{row.artNo}</span></td>}
             {hasImage && <td><Art src={row.image} alt={row.artNo} /></td>}
             <td style={{ fontWeight: 600, fontSize: 11 }}>{row.size}</td>
             <td style={{ fontWeight: 600 }}>{row.item.qty} pcs</td>
