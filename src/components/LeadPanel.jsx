@@ -1261,7 +1261,22 @@ export default function LeadPanel({ conv, onClose }) {
   // what the other auto-fills from.
   const psLead = usePrintshopLead(cid)
   // load any previously generated order-history summary for this conversation (per-browser)
-  useEffect(() => { try { setOhSummary(cid ? (localStorage.getItem('oh-' + cid) || '') : '') } catch { setOhSummary('') }; setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false) }, [cid])
+  // Chat badalne par Order Summary ka POORA state badlo. Pehle sirf ohSummary reset
+  // hota tha, isliye pichhle customer ki short summary aur missing list nayi chat par
+  // ruki reh jaati thi — aur "Send to Chat" us galat customer ko chali jaati.
+  useEffect(() => {
+    let saved = '', extra = {}
+    try { saved = cid ? (localStorage.getItem('oh-' + cid) || '') : '' } catch { /* ignore */ }
+    try { extra = cid ? JSON.parse(localStorage.getItem('ohx-' + cid) || '{}') : {} } catch { extra = {} }
+    setOhSummary(saved)
+    setOhShort(extra.short || '')
+    setOhMissing(Array.isArray(extra.missing) ? extra.missing : [])
+    setOhMissSel(new Set())
+    setOhShortEdit(false); setOhShortDraft('')
+    setOhCount(0)
+    setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false)
+    setArtSeed(null)          // pichhli chat ka dragged artwork nayi chat me na jaye
+  }, [cid])
   // Order Summary ka prompt + model (settings me saved) — tab khulte hi load.
   const ohCfgCid = useRef(null)
   const ohSavedPrompt = useRef('')   // server par jo prompt hai (dirty check ke liye)
@@ -1330,7 +1345,13 @@ export default function LeadPanel({ conv, onClose }) {
       setOhMissing(Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : [])
       setOhMissSel(new Set())
       if (r?.count != null) setOhCount(Number(r.count) || 0)   // har generate par +1
-      try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
+      try {
+        if (s) localStorage.setItem('oh-' + cid, s)
+        localStorage.setItem('ohx-' + cid, JSON.stringify({
+          short: r?.short || '',
+          missing: Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : [],
+        }))
+      } catch { /* ignore */ }
       // The structured details of this latest order go straight into the Quote
       // form's prefill — so the Quote tab opens already filled (auto-fill on
       // generate). The overlay keys are the panel's own field names, which is

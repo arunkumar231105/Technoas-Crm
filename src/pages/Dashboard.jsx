@@ -519,6 +519,21 @@ export default function Dashboard() {
   }
   // Chat badle ya nayi customer message aaye → fresh suggestion (server no-op karta hai jab humne pehle hi reply kar diya ho)
   useEffect(() => { setAiReply({ text: '', info: null, loading: false }); setAiSuggestOff(false); genAiReply(false) }, [currentId, messages.length])
+
+  // Chat switch par un-sent text aur reply-quote bhi badalne chahiye. Pehle dono global
+  // the: A ke liye likha draft B ke box me reh jata tha, aur A ke message ka reply-quote
+  // B ko bheja ja sakta tha. Draft ab per-chat yaad rehta hai (khoyega nahi).
+  const draftTextRef = useRef('')
+  const draftsByConv = useRef({})
+  const prevConvRef = useRef(null)
+  useEffect(() => { draftTextRef.current = draft }, [draft])
+  useEffect(() => {
+    const prev = prevConvRef.current
+    if (prev && prev !== currentId) draftsByConv.current[prev] = draftTextRef.current
+    prevConvRef.current = currentId
+    setDraft(currentId ? (draftsByConv.current[currentId] || '') : '')
+    setReplyTo(null)
+  }, [currentId])
   // Meta-jaisa: suggestion par click → text compose box me aa jata hai, wahan edit karke Send
   const fillFromAi = () => {
     if (!aiReply.text) return
