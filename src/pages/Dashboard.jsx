@@ -672,6 +672,7 @@ export default function Dashboard() {
   const fileInputRef = useRef(null)
   const [attachBusy, setAttachBusy] = useState(false)
   const [attachQueue, setAttachQueue] = useState([])   // paste/attach ki hui files — Send pe jaati hain
+  const [artOpen, setArtOpen] = useState(false)   // NextCloud artwork picker khula hai?
   const onPickFile = () => fileInputRef.current?.click()
   // File (attach ya paste) ko QUEUE me daalo — preview dikhega, Send pe jayegi (turant nahi).
   const queueFile = async (file) => {
@@ -1464,6 +1465,12 @@ export default function Dashboard() {
                           Attach
                         </button>
                       )}
+                      {mode === 'reply' && (
+                        <button onClick={() => setArtOpen(true)} disabled={!currentId} title="Send an artwork from NextCloud"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-200 bg-fuchsia-50 px-2.5 py-1.5 text-xs font-semibold text-fuchsia-700 hover:bg-fuchsia-100 disabled:opacity-50">
+                          🎨 Artwork
+                        </button>
+                      )}
                     </div>
                     <button onClick={doSend} className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-brand-700">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
@@ -1542,6 +1549,131 @@ export default function Dashboard() {
       {manageFlagsOpen && (
         <ManageFlagsModal flags={flags} onClose={() => setManageFlagsOpen(false)} onChanged={loadFlags} />
       )}
+      {artOpen && currentId && (
+        <ArtworkPicker cid={currentId} name={conv?.name} onClose={() => setArtOpen(false)}
+          onSend={(dataUrl, fileName) => sendAssetImage(dataUrl, fileName, draft.trim()) } onSent={() => setDraft('')} />
+      )}
+    </div>
+  )
+}
+
+
+// ── Chat composer ka Artwork picker ─────────────────────────────────────────────
+// Design Studio jaisa: is customer ki saari NextCloud images, type tabs ke saath.
+// Kisi par click = wahi image (web-size) chat me customer ko chali jaati hai.
+const ART_TABS = [
+  ['artwork', 'Artwork'], ['mockup', 'Mockup'], ['sent', 'Sent'],
+  ['reference', 'Reference'], ['gangsheet', 'Gangsheet'],
+]
+
+function ArtThumb({ src, alt }) {
+  const [ok, setOk] = useState(false)
+  const [tries, setTries] = useState(0)
+  const [dead, setDead] = useState(false)
+  const url = `${src}${tries ? `&r=${tries}` : ''}`
+  return (
+    <div className="relative aspect-square overflow-hidden rounded-md bg-slate-100 ring-1 ring-slate-200">
+      {!ok && !dead && <div className="absolute inset-0 grid place-items-center"><span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-fuchsia-500" /></div>}
+      {dead && <div className="absolute inset-0 grid place-items-center text-[9px] text-slate-400">no preview</div>}
+      <img src={url} alt={alt} loading="lazy" onLoad={() => setOk(true)}
+        onError={() => { if (tries >= 4) setDead(true); else setTimeout(() => setTries((t) => t + 1), 2500 + tries * 2000) }}
+        className={`absolute inset-0 h-full w-full object-contain transition-opacity ${ok ? 'opacity-100' : 'opacity-0'}`} />
+    </div>
+  )
+}
+
+function ArtworkPicker({ cid, name, onClose, onSend, onSent }) {
+  const toast = useToast()
+  const [state, setState] = useState({ loading: true, folder: null, assets: [], reason: '' })
+  const [tab, setTab] = useState(null)
+  const [busy, setBusy] = useState(null)
+
+  useEffect(() => {
+    let live = true
+    setState({ loading: true, folder: null, assets: [], reason: '' })
+    api.get(`/api/chat-artworks/${encodeURIComponent(cid)}`)
+      .then((r) => { if (live) setState({ loading: false, folder: r.folder, assets: r.assets || [], reason: r.reason || '' }) })
+      .catch((e) => { if (live) setState({ loading: false, folder: null, assets: [], reason: e.message || 'Could not load' }) })
+    return () => { live = false }
+  }, [cid])
+
+  useEffect(() => {
+    const esc = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [onClose])
+
+  const counts = {}
+  state.assets.forEach((a) => { counts[a.type] = (counts[a.type] || 0) + 1 })
+  const tabs = ART_TABS.filter(([k]) => counts[k])
+  const active = (tab && counts[tab]) ? tab : (tabs[0]?.[0] || null)
+  const rows = state.assets.filter((a) => a.type === active)
+  const tok = encodeURIComponent(getToken() || '')
+  const thumbOf = (a) => `/api/chat-artwork-thumb?path=${encodeURIComponent(a.path)}&t=${tok}`
+
+  const send = async (a) => {
+    if (busy) return
+    setBusy(a.path)
+    try {
+      const res = await fetch(`/api/chat-artwork-image?path=${encodeURIComponent(a.path)}&t=${tok}`)
+      if (!res.ok) throw new Error(res.status === 404 ? 'Image is still being prepared - try again in a moment' : 'Could not prepare the image')
+      const blob = await res.blob()
+      const dataUrl = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob) })
+      await onSend(dataUrl, a.name)
+      onSent?.()
+      onClose()
+    } catch (e) { toast(e.message || 'Send failed', 'error') } finally { setBusy(null) }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-900/50 p-4" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-2xl">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold">🎨 Artwork</h3>
+            <div className="truncate text-[11px] text-slate-500">{name || 'Customer'}{state.folder ? ` · ${state.folder}` : ''}</div>
+          </div>
+          <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100" aria-label="Close">✕</button>
+        </div>
+
+        {tabs.length > 1 && (
+          <div className="flex flex-wrap gap-1 border-b border-slate-100 px-4 py-2">
+            {tabs.map(([k, label]) => (
+              <button key={k} onClick={() => setTab(k)}
+                className={`rounded-full px-3 py-1 text-[11px] font-bold ${active === k ? 'bg-fuchsia-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+                {label} <span className="opacity-70">{counts[k]}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="border-b border-slate-100 bg-fuchsia-50/60 px-4 py-1.5 text-[11px] text-fuchsia-700">
+          Click an image to send it to this customer. Anything typed in the box goes with it as the caption.
+        </div>
+
+        <div className="nice-scroll min-h-0 flex-1 overflow-y-auto p-3">
+          {state.loading && <div className="py-12 text-center text-[12px] text-slate-400">Loading artworks…</div>}
+          {!state.loading && !state.assets.length && (
+            <div className="py-12 text-center text-[12px] text-slate-400">No artworks found for this customer{state.reason ? ` — ${state.reason}` : ''}.</div>
+          )}
+          {!state.loading && !!rows.length && (
+            <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(120px,1fr))]">
+              {rows.map((a) => (
+                <button key={a.path} onClick={() => send(a)} disabled={!!busy} title={`${a.sub}/${a.name}`}
+                  className="group text-left disabled:opacity-60">
+                  <div className="relative">
+                    <ArtThumb src={thumbOf(a)} alt={a.name} />
+                    {busy === a.path && (
+                      <div className="absolute inset-0 grid place-items-center rounded-md bg-white/70 text-[10px] font-bold text-fuchsia-700">Sending…</div>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate text-[9px] font-medium text-slate-600 group-hover:text-fuchsia-700">{a.name}</div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

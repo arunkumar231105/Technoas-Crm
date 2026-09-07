@@ -41,7 +41,8 @@ async function bumpOsCount(cid) {
   return next
 }
 import { profileFromTranscript } from './build-profiles.js'
-import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, startThumbnailSweep } from './artwork-capture.js'
+import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, startThumbnailSweep, folderForConversation, vaultThumb, vaultWeb, safeVaultPath } from './artwork-capture.js'
+import { vaultAssetsForFolder } from './artwork-vault.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
 import { listStyles, getStyle } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
@@ -3872,6 +3873,35 @@ app.get('/api/lead-artwork-thumb', authImg, async (req, res) => {
     res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=86400'); res.end(buf)
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
+// ── Chat composer ka Artwork picker ────────────────────────────────────────────
+// Design Studio ke vault (decoinks DB) se is customer ki SAARI images — Artwork /
+// Mockup / Reference / Sent / Gangsheet — taaki agent chat se hi bhej sake.
+app.get('/api/chat-artworks/:cid', authRequired, async (req, res) => {
+  try {
+    const folder = await folderForConversation(req.params.cid)
+    if (!folder) return res.json({ folder: null, assets: [], reason: 'no client folder' })
+    res.json({ folder, assets: await vaultAssetsForFolder(folder) })
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+// Picker grid ka thumbnail (360px) — <img> header nahi bhej sakta, isliye authImg.
+app.get('/api/chat-artwork-thumb', authImg, async (req, res) => {
+  try {
+    if (!safeVaultPath(req.query.path)) return res.status(400).end()
+    const buf = await vaultThumb(String(req.query.path))
+    if (!buf) return res.status(404).end()
+    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=86400'); res.end(buf)
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+// Customer ko bhejne wala web-size image (1600px) — original 20MB ka nahi jata.
+app.get('/api/chat-artwork-image', authImg, async (req, res) => {
+  try {
+    if (!safeVaultPath(req.query.path)) return res.status(400).end()
+    const buf = await vaultWeb(String(req.query.path))
+    if (!buf) return res.status(404).end()
+    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=3600'); res.end(buf)
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+
 const MIME_BY_EXT = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
   pdf: 'application/pdf', doc: 'application/msword', txt: 'text/plain',

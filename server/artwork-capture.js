@@ -770,3 +770,64 @@ export function startThumbnailSweep(intervalMs = 10 * 60 * 1000) {
   setInterval(run, intervalMs)
   console.log('🖼️ Thumbnail sweep started — new finals get a THUMB automatically')
 }
+
+// ── Chat Artwork picker — kisi bhi vault path ka thumbnail / web-size image ──────
+// Ye jaan-boojh kar NextCloud me kuch SAVE nahi karte: `<folder>/Thumbnails/` me likhna
+// Design Studio ke vault me extra rows bana deta hai. Sirf memory cache. Jo THUMB pehle
+// se bana hua hai (Artworks/ ke liye) use fast-path me reuse kar lete hain.
+const vaCache = new Map()      // path|max -> { buf, at }
+const vaInflight = new Map()
+const VA_TTL = 6 * 60 * 60 * 1000, VA_MAX = 400
+const NC_PREFIX = `${NC_ROOT}/`
+
+// Path sirf hamare vault root ke andar ka ho — aur koi traversal na ho.
+export const safeVaultPath = (p) => {
+  const s = String(p || '')
+  const BACKSLASH = String.fromCharCode(92)
+  return s.startsWith(NC_PREFIX) && !s.includes('..') && s.indexOf(BACKSLASH) === -1 ? s : null
+}
+
+async function vaultRender(path, max, quality) {
+  const p = safeVaultPath(path)
+  if (!p || !ncConfigured()) return null
+  const key = `${p}|${max}`
+  const c = vaCache.get(key)
+  if (c && Date.now() - c.at < VA_TTL) { vaCache.delete(key); vaCache.set(key, c); return c.buf }
+  if (vaInflight.has(key)) return vaInflight.get(key)
+
+  const job = (async () => {
+    // Fast path: Artworks/ ki file ka THUMB pehle se saved hai to wahi de do.
+    if (max <= 360) {
+      const m = /^(.*)\/Artworks\/([^/]+)$/.exec(p)
+      if (m) {
+        const saved = await ncGet(`${m[1]}/Thumbnails/${thumbNameOf(m[2])}`, 20000)
+        if (saved) return saved
+      }
+    }
+    const bytes = await ncGet(p, 180000)
+    if (!bytes) return null
+    try {
+      return await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
+        .resize(max, max, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality }).toBuffer()
+    } catch { return null }
+  })()
+  vaInflight.set(key, job)
+  try {
+    const buf = await job
+    if (buf) {
+      vaCache.set(key, { buf, at: Date.now() })
+      while (vaCache.size > VA_MAX) vaCache.delete(vaCache.keys().next().value)
+    }
+    return buf
+  } finally { vaInflight.delete(key) }
+}
+
+export const vaultThumb = (path) => vaultRender(path, 360, 72)     // picker grid
+export const vaultWeb = (path) => vaultRender(path, 1600, 85)      // customer ko bhejne ke liye
+
+// Conversation -> uska NextCloud client folder (vault query ke liye).
+export async function folderForConversation(convRef) {
+  const ctx = await resolveContext(convRef)
+  if (!ctx || !(ctx.customer_id || ctx.full_name)) return null
+  return await folderForCustomer(ctx.customer_id, ctx.full_name)
+}
