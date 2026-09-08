@@ -672,11 +672,18 @@ export async function leadArtworks(convRef) {
 
 // Generate the missing thumbnails for a folder one-by-one (never in parallel — the slow
 // NextCloud would choke on several 15MB+ downloads at once). Guarded per folder.
+// Ek baar me itne hi banao. Kuch customers ke 120+ artworks hain; sab ek saath
+// banane ka matlab hai ghanton NextCloud se 20MB files kheenchte rehna aur baaki
+// sab ko atkana. Baaki agli baar panel khulne par ya sweep me ban jaate hain.
+const LA_GEN_BATCH = 20
+
 function ensureThumbsInBackground(folder, files) {
   if (laGenFolders.has(folder)) return
   laGenFolders.add(folder)
+  const batch = files.slice(0, LA_GEN_BATCH)
   ;(async () => {
-    for (const f of files) { try { await leadArtworkThumb(folder, f, { build: true }) } catch { /* skip */ } }
+    for (const f of batch) { try { await leadArtworkThumb(folder, f, { build: true }) } catch { /* skip */ } }
+    if (files.length > batch.length) console.log(`[thumbs] ${folder}: ${batch.length} done, ${files.length - batch.length} left for next time`)
   })().finally(() => laGenFolders.delete(folder))
 }
 

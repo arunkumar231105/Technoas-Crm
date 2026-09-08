@@ -2028,7 +2028,7 @@ export default function LeadPanel({ conv, onClose }) {
             per quotation — so pressing Convert twice corrects the draft rather
             than raising a second bill. */}
         {keepMounted('invoice',
-          <PrintshopInvoiceTab conversationId={cid} lead={psLead} notify={toast}
+          <PrintshopInvoiceTab conversationId={cid} lead={psLead} notify={toast} active={tab === 'invoice'}
             onGoToCustomer={() => setTab('customer')} onGoToQuote={() => setTab('quote')}
             onGoToOrder={() => setTab('order')} />
         )}
@@ -2045,7 +2045,7 @@ export default function LeadPanel({ conv, onClose }) {
             the same URL the customer pays on. Made when the invoice is sent, and
             copyable / sendable to the chat from here. */}
         {keepMounted('payment',
-          <PrintshopPaymentTab conversationId={cid} lead={psLead} notify={toast}
+          <PrintshopPaymentTab conversationId={cid} lead={psLead} notify={toast} active={tab === 'payment'}
             onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
         )}
 

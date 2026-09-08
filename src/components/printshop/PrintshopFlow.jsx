@@ -432,7 +432,7 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
 
 /* ── Invoice tab ──────────────────────────────────────────────────────────── */
 
-export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGoToQuote, onGoToOrder, notify }) {
+export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGoToQuote, onGoToOrder, notify, active = true }) {
   const [preview, setPreview] = useState(null)     // the invoice being previewed
   const [previewKind, setPreviewKind] = useState('long')
   const [sending, setSending] = useState(false)
@@ -444,9 +444,10 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
   // Stripe webhook settles it in Printshop, and this picks that up.
   const { reloadSilent } = lead
   useEffect(() => {
+    if (!active) return   // tab ab chhupne par bhi mounted rehta hai — background me poll mat karo
     const id = setInterval(() => { reloadSilent() }, 20000)
     return () => clearInterval(id)
-  }, [reloadSilent])
+  }, [reloadSilent, active])
 
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
@@ -686,144 +687,23 @@ function PaymentRow({ conversationId, invoice, notify, onChanged }) {
   )
 }
 
-// Printshop's "Generate Payment Link" screen, inside the lead panel. The
-// customer is the chat's own customer (locked); the agent enters the item and
-// shipping amounts, a currency and a note, and Generate mints Printshop's real
-// pay link. The amount is fixed on Printshop's side (item + shipping) — no money
-// maths happen here — and paying it records a real payment against the customer.
-const PAYLINK_CURRENCIES = ['USD', 'CAD', 'GBP', 'EUR', 'AUD']
-function AdvancePaymentLinkForm({ conversationId, customer, notify, onGenerated }) {
-  const [item, setItem] = useState('')
-  const [shipping, setShipping] = useState('')
-  const [currency, setCurrency] = useState('USD')
-  const [description, setDescription] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [link, setLink] = useState('')
-  const [copied, setCopied] = useState(false)
-
-  const itemNum = Number(item) || 0
-  const shipNum = Number(shipping) || 0
-  const total = +(itemNum + shipNum).toFixed(2)
-
-  useEffect(() => { setLink(''); setCopied(false) }, [item, shipping, currency])
-
-  const generate = async () => {
-    if (!(total > 0)) { notify?.('Enter an amount greater than zero', 'error'); return }
-    setBusy(true)
-    try {
-      const d = await printshop.paymentLinks.createAdvance({
-        customerId: customer.id, itemAmount: itemNum, shippingAmount: shipNum,
-        currency, description: description.trim() || null,
-      })
-      setLink(d.url)
-      try { await navigator.clipboard.writeText(d.url); setCopied(true) } catch { /* best-effort */ }
-      onGenerated?.()
-      notify?.('Payment link generated', 'success')
-    } catch (e) { notify?.(e?.message || 'The payment link could not be generated', 'error') }
-    finally { setBusy(false) }
-  }
-
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(link); setCopied(true); notify?.('Link copied', 'success') }
-    catch { notify?.('Could not copy — select the link and copy manually', 'error') }
-  }
-
-  const sendToChat = async () => {
-    setBusy(true)
-    try {
-      await api.post('/api/meta/send', {
-        conversationId,
-        text: `Here is your secure payment link${description.trim() ? ` for ${description.trim()}` : ''} (${money(total, currency)}):\n${link}`,
-        clientTs: Date.now(),
-        clientId: `advance-paylink-${Date.now()}`,
-      })
-      notify?.('Payment link sent to the chat', 'success')
-    } catch (e) { notify?.(e?.message || 'Could not send the link', 'error') }
-    finally { setBusy(false) }
-  }
-
-  return (
-    <div className="rounded-lg border border-slate-200 p-3">
-      <h4 className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">Generate Payment Link</h4>
-      <div className="mb-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[12px]">
-        <span className="text-slate-400">Customer:</span> <b className="text-slate-700">{customer.name}</b>
-        <span className="ml-2 text-[10px] text-slate-400">payment is recorded against them</span>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <label><span className="ni-payment-label">Item amount</span>
-          <input className="ni-info-select" style={{ width: '100%' }} inputMode="decimal" placeholder="0.00"
-            value={item} onChange={(e) => setItem(e.target.value.replace(/[^0-9.]/g, ''))} /></label>
-        <label><span className="ni-payment-label">Shipping amount</span>
-          <input className="ni-info-select" style={{ width: '100%' }} inputMode="decimal" placeholder="0.00"
-            value={shipping} onChange={(e) => setShipping(e.target.value.replace(/[^0-9.]/g, ''))} /></label>
-        <label><span className="ni-payment-label">Currency</span>
-          <select className="ni-info-select" style={{ width: '100%' }} value={currency} onChange={(e) => setCurrency(e.target.value)}>
-            {PAYLINK_CURRENCIES.map((c) => <option key={c}>{c}</option>)}
-          </select></label>
-        <label><span className="ni-payment-label">Description (shown to customer)</span>
-          <input className="ni-info-select" style={{ width: '100%' }} placeholder="e.g. 500 DTF transfers — advance"
-            value={description} onChange={(e) => setDescription(e.target.value)} /></label>
-      </div>
-      <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2">
-        <div className="text-[12px] text-slate-600">Total <strong className="text-[15px] text-slate-900">{money(total, currency)}</strong></div>
-        <button onClick={generate} disabled={busy || !(total > 0)}
-          className="rounded-md bg-brand-600 px-4 py-1.5 text-[12px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
-          {busy ? 'Generating…' : '🔗 Generate payment link'}
-        </button>
-      </div>
-      {link && (
-        <div className="mt-3 rounded-lg border border-emerald-300 bg-emerald-50/40 p-3">
-          <div className="mb-1 text-[11px] font-bold text-emerald-700">✓ Link ready</div>
-          <input className="ni-link-input" readOnly value={link} style={{ width: '100%' }} onFocus={(e) => e.currentTarget.select()} />
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            <button onClick={copy} className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">{copied ? 'Copied' : 'Copy link'}</button>
-            <button onClick={sendToChat} disabled={busy} className="rounded-md bg-brand-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
-          </div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-            When <strong>{customer.name}</strong> pays, the payment is saved in Printshop against their name — and shows here as Paid. The amount is fixed and the link never expires.
-          </p>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function AdvanceLinkRow({ pl }) {
-  const paid = pl.status === 'paid'
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
-      <span className="text-[12px] font-bold text-slate-800">{money(pl.amount, pl.currency)}</span>
-      <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${paid ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{paid ? 'Paid' : 'Awaiting payment'}</span>
-      {pl.description && <span className="text-[11px] text-slate-500">{pl.description}</span>}
-      <span className="ml-auto text-[11px] text-slate-400">{shortDate(paid ? pl.paid_at : pl.created_at)}</span>
-    </div>
-  )
-}
-
-export function PrintshopPaymentTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify }) {
+export function PrintshopPaymentTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify, active = true }) {
+  // Poll silently while the agent is on the Payment tab: when a link is paid,
+  // the Stripe webhook settles the invoice in Printshop and this reflects it
+  // (Paid, balance $0) without a manual reopen.
   const { reloadSilent } = lead
-  const [composing, setComposing] = useState(false)
-  const [advanceLinks, setAdvanceLinks] = useState([])
-
-  const customerId = lead.customer?.id || null
-  const loadAdvance = useCallback(async () => {
-    if (!customerId) return
-    try { setAdvanceLinks(await printshop.paymentLinks.listAdvance(customerId)) } catch { /* keep */ }
-  }, [customerId])
-  useEffect(() => { loadAdvance() }, [loadAdvance])
-
   useEffect(() => {
-    const id = setInterval(() => { reloadSilent(); loadAdvance() }, 20000)
+    if (!active) return   // tab ab chhupne par bhi mounted rehta hai — background me poll mat karo
+    const id = setInterval(() => { reloadSilent() }, 20000)
     return () => clearInterval(id)
-  }, [reloadSilent, loadAdvance])
+  }, [reloadSilent, active])
 
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
   if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a payment" /></div>
 
   return (
-    <div className="ps-embed-shell space-y-4">
-      {/* Invoice pay links */}
+    <div className="ps-embed-shell">
       <div className="rounded-lg border border-slate-200">
         <div className="border-b border-slate-200 px-3 py-2">
           <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
@@ -843,34 +723,6 @@ export function PrintshopPaymentTab({ conversationId, lead, onGoToCustomer, onGo
             {lead.invoices.map((inv) => (
               <PaymentRow key={inv.id} conversationId={conversationId} invoice={inv} notify={notify} onChanged={lead.reload} />
             ))}
-          </div>
-        )}
-      </div>
-
-      {/* Advance / direct payment links (no invoice) */}
-      <div className="rounded-lg border border-slate-200">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
-          <div>
-            <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Direct payment links ({advanceLinks.length})</h4>
-            <p className="mt-0.5 text-[10px] text-slate-400">A pay link for any amount — no invoice needed. The money records against {lead.customer.name} when they pay.</p>
-          </div>
-          <button onClick={() => setComposing((v) => !v)}
-            className={`rounded-md px-3 py-1.5 text-[11px] font-bold ${composing ? 'border border-slate-200 text-slate-600 hover:bg-slate-50' : 'bg-brand-600 text-white hover:bg-brand-700'}`}>
-            {composing ? '✕ Close' : '+ Generate Payment Link'}
-          </button>
-        </div>
-
-        {composing && (
-          <div className="p-3">
-            <AdvancePaymentLinkForm conversationId={conversationId} customer={lead.customer} notify={notify} onGenerated={loadAdvance} />
-          </div>
-        )}
-
-        {advanceLinks.length === 0 ? (
-          !composing && <p className="px-3 py-4 text-center text-[11px] text-slate-400">No direct links yet — press <strong>+ Generate Payment Link</strong> to make one.</p>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {advanceLinks.map((pl) => <AdvanceLinkRow key={pl.id} pl={pl} />)}
           </div>
         )}
       </div>
