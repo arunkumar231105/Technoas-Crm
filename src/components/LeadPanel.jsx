@@ -173,6 +173,63 @@ const ALL_FIELD_KEYS = [...new Set(Object.values(TAB_KEYS).flat())]
 const FIELD_LABELS = Object.fromEntries([...LEAD_FIELDS, ...CUST_FIELDS, ...PROD_FIELDS, ...ART_FIELDS, ...SHIP_FIELDS, ...QUOTE_FIELDS, ...INVOICE_FIELDS, ...PAY_FIELDS, ...ORDER_FIELDS].map((f) => [f[0], f[1]]))
 Object.assign(FIELD_LABELS, { lost_reason: 'Lost Reason', shipping_address: 'Shipping Address', billing_address: 'Billing Address', size_breakdown: 'Size Breakdown', print_locations: 'Print Locations', special_instructions: 'Special Instructions', line_items: 'Quote Items', quote_notes: 'Quote Notes', invoice_lines: 'Invoice Items', invoice_notes: 'Invoice Notes', pay_notes: 'Payment Notes', order_lines: 'Order Line Items' })
 const labelOf = (k) => FIELD_LABELS[k] || k
+
+/* ── Order Summary (2): structured order details ──────────────────────────────
+   Order Summary se nikale hue quote fields, jo agent table me theek kar sake.
+   Quote in HI values se banta hai — is table me jo dikh raha hai, wahi quotation
+   me jayega. Isliye khaali fields bhi dikhate hain: agent wahin bhar de. */
+const OS_ROW_COLS = {
+  apparel: [
+    ['item_name', 'Item', 'text', 'min-w-[150px]'], ['brand_style', 'Style', 'text', 'w-[80px]'],
+    ['color', 'Colour', 'text', 'w-[90px]'], ['size', 'Size', 'text', 'w-[64px]'],
+    ['print_location', 'Print', 'text', 'w-[90px]'],
+  ],
+  dtf: [
+    ['artwork_no', 'Artwork #', 'text', 'min-w-[110px]'],
+    ['width', 'W', 'num', 'w-[60px]'], ['height', 'H', 'num', 'w-[60px]'],
+  ],
+  gangsheet: [
+    ['sheet_size', 'Sheet size', 'text', 'min-w-[110px]'],
+    ['artwork_count', 'Artworks', 'num', 'w-[70px]'],
+  ],
+}
+const OS_MONEY_FIELDS = [
+  ['shipping_charges', 'Shipping'], ['quote_rush_services', 'Rush'],
+  ['packaging_charges', 'Packaging'], ['discount', 'Discount'], ['grand_total', 'Grand total'],
+]
+const OS_DETAIL_FIELDS = [
+  ['required_delivery_date', 'Delivery date', 'date'],
+  ['payment_terms', 'Payment terms', 'text'], ['payment_method', 'Payment method', 'text'],
+  ['business_name', 'Business', 'text'], ['email', 'Email', 'text'],
+  ['phone', 'Phone', 'text'], ['whatsapp', 'WhatsApp', 'text'],
+  ['shipping_address', 'Address', 'text'], ['shipping_city', 'City', 'text'],
+  ['shipping_state', 'State', 'text'], ['shipping_postcode', 'ZIP', 'text'],
+  ['shipping_country', 'Country', 'text'], ['billing_address', 'Billing address', 'text'],
+]
+const OS_LONG_FIELDS = [
+  ['customer_requirement_summary', 'What the customer wants'],
+  ['quote_notes', 'Quote notes'], ['internal_notes', 'Internal notes (not for the customer)'],
+]
+const osMoney = (n) => (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+/** Ek numbered step ka header — Order Summary tab ke chaar hisse. */
+function OsStep({ n, title, hint, children, right }) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white">
+      <header className="flex items-start justify-between gap-3 border-b border-slate-100 px-3 py-2">
+        <div className="flex items-start gap-2">
+          <span className="mt-px grid h-5 w-5 shrink-0 place-items-center rounded-full bg-slate-800 text-[11px] font-bold text-white">{n}</span>
+          <div>
+            <h4 className="text-[12px] font-bold leading-tight text-slate-800">{title}</h4>
+            {hint && <p className="mt-0.5 text-[10.5px] leading-snug text-slate-400">{hint}</p>}
+          </div>
+        </div>
+        {right && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{right}</div>}
+      </header>
+      <div className="p-3">{children}</div>
+    </section>
+  )
+}
 const tabOfKey = (k) => Object.keys(TAB_KEYS).find((t) => TAB_KEYS[t].includes(k)) || null
 const hasVal = (v) =>
   v != null && v !== '' && v !== false &&
@@ -1252,6 +1309,11 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohShortDraft, setOhShortDraft] = useState('')
   const [ohMissing, setOhMissing] = useState([])       // quote ke liye jo cheezein missing hain
   const [ohMissSel, setOhMissSel] = useState(() => new Set())   // missing me se kaunse bhejne hain
+  // (2) Structured order details — summary se nikale hue fields, table me editable.
+  // Quote ISI se banta hai, summary ke text se dobara nahi. Jo agent yahan theek
+  // karta hai wahi quotation me jata hai.
+  const [ohStruct, setOhStruct] = useState(null)
+  const [ohStructBusy, setOhStructBusy] = useState(false)
 
   const cid = conv?.id
   const toast = useToast()
@@ -1272,6 +1334,7 @@ export default function LeadPanel({ conv, onClose }) {
     setOhShort(extra.short || '')
     setOhMissing(Array.isArray(extra.missing) ? extra.missing : [])
     setOhMissSel(new Set())
+    setOhStruct(extra.struct || null); setOhStructBusy(false)
     setOhShortEdit(false); setOhShortDraft('')
     setOhCount(0)
     setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false)
@@ -1311,15 +1374,75 @@ export default function LeadPanel({ conv, onClose }) {
     } catch (e) { toast(e.message || 'Could not save', 'error') } finally { setOhCfgSaving(false) }
   }
 
-  // Approved summary -> Quote form ke fields. Jo summary abhi dikh rahi hai (agent ki
-  // edit ke saath) wahi bheji jaati hai, chat dobara nahi padhi jaati.
+  // ohx-<cid> me jo bhi rakha hai usme SIRF diye hue keys badlo — pehle poora object
+  // overwrite hota tha, isliye ek cheez likhne par baaki ud jati thi.
+  const ohxSave = (patch) => {
+    if (!cid) return
+    try {
+      const cur = JSON.parse(localStorage.getItem('ohx-' + cid) || '{}')
+      localStorage.setItem('ohx-' + cid, JSON.stringify({ ...cur, ...patch }))
+    } catch { /* ignore */ }
+  }
+  // (2) ka data — state + browser dono me. Agent ki har edit yahin se guzarti hai,
+  // isliye tab badalne ya refresh par uska kaam bacha rehta hai.
+  const putStruct = (next) => { setOhStruct(next); ohxSave({ struct: next }) }
+  const setOsField = (k, v) => putStruct({ ...(ohStruct || {}), [k]: v })
+  const OS_BLANK_ROW = { quote_type: 'apparel', item_type: 'garment', item_name: '', color: '', size: '', quantity: 1, unit_price: 0, amount: 0 }
+  const osRows = () => (Array.isArray(ohStruct?.line_items) ? ohStruct.line_items : [])
+  const setOsRows = (rows) => putStruct({ ...(ohStruct || {}), line_items: rows })
+  const setOsCell = (i, k, v) => {
+    const rows = osRows().map((r, n) => (n === i ? { ...r, [k]: v } : r))
+    // qty ya rate badla to amount khud theek ho — agent ko calculator na kholna pade.
+    if (k === 'quantity' || k === 'unit_price') {
+      const q = Number(rows[i].quantity) || 0, u = Number(rows[i].unit_price) || 0
+      rows[i] = { ...rows[i], amount: q && u ? Number((q * u).toFixed(2)) : rows[i].amount }
+    }
+    setOsRows(rows)
+  }
+  const addOsRow = () => {
+    const rows = osRows()
+    // Nayi row wahi shakal le jo baaki rows ki hai — quote ek hi type ka hota hai.
+    const shape = rows[0] ? { ...rows[0] } : { ...OS_BLANK_ROW }
+    for (const k of Object.keys(shape)) if (!['quote_type', 'item_type'].includes(k)) shape[k] = typeof shape[k] === 'number' ? 0 : ''
+    setOsRows([...rows, { ...shape, quantity: 1 }])
+  }
+  const delOsRow = (i) => setOsRows(osRows().filter((_, n) => n !== i))
+
+  // (1) -> (2). Summary ka text padh kar structured fields banao. Jo text abhi
+  // dikh raha hai wahi jata hai, chat dobara nahi padhi jati.
+  const extractStructured = async (text) => {
+    const src = String(text ?? ohSummary ?? '').trim()
+    if (!cid || !src) return null
+    setOhStructBusy(true)
+    try {
+      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}/to-quote`, { summary: src })
+      const q = (r?.quote && typeof r.quote === 'object') ? r.quote : null
+      if (!q || !Object.keys(q).length) { toast('Nothing in the summary could be turned into order details', 'error'); return null }
+      putStruct(q)
+      return q
+    } catch (e) { toast(e?.message || 'Could not read the details out of the summary', 'error'); return null }
+    finally { setOhStructBusy(false) }
+  }
+
+  // (3) Convert to Quotation. Ab yeh AI ko dobara nahi bulata — jo (2) ki table me
+  // dikh raha hai, agent ki edits ke saath, WAHI quote form me chala jata hai.
   const convertToQuotation = async () => {
-    if (!cid || !ohSummary.trim()) return
+    if (!cid || !ohStruct) return
     setOhConverting(true)
     try {
-      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}/to-quote`, { summary: ohSummary })
-      const q = r?.quote
-      if (!q || !Object.keys(q).length) { toast('Nothing in the summary could be turned into quote fields', 'error'); return }
+      // Table har field dikhati hai, bhale hi khaali ho — taaki agent bhar sake.
+      // Par khaali value BHEJNA nahi hai: prefill ek merge hai, aur '' bhej dene se
+      // wo cheez mit jati jo Printshop ko customer record se pehle hi pata thi.
+      const money = OS_MONEY_FIELDS.map((f) => f[0])
+      const q = {}
+      for (const [k, v] of Object.entries(ohStruct)) {
+        if (k === 'line_items') continue
+        if (v == null || v === '') continue
+        if (money.includes(k) && !Number(v)) continue
+        q[k] = v
+      }
+      const rows = osRows()
+      if (rows.length) q.line_items = rows                      // khaali rows purane items na mitayein
       const pre = await psLead.refreshPrefill(q)
       setOhFilledQuote(true); setQuoteOpen((n) => n + 1); setTab('quote')
       // Batao ki asal me kya bhara — warna pata hi nahi chalta ki kaam hua ya nahi.
@@ -1328,7 +1451,7 @@ export default function LeadPanel({ conv, onClose }) {
         pre?.customer_notes ? 'notes' : null,
         Number(pre?.estimated_shipping) ? 'shipping' : null,
         Number(pre?.discount) ? 'discount' : null].filter(Boolean)
-      toast(bits.length ? `Quote filled — ${bits.join(', ')}` : 'Quote opened, but the summary had nothing to fill', bits.length ? 'success' : 'error')
+      toast(bits.length ? `Quote filled — ${bits.join(', ')}` : 'Quote opened, but there was nothing to fill', bits.length ? 'success' : 'error')
     } catch (e) { toast(e.message || 'Convert failed', 'error') } finally { setOhConverting(false) }
   }
 
@@ -1350,39 +1473,31 @@ export default function LeadPanel({ conv, onClose }) {
         ...(ohCfg?.model ? { model: ohCfg.model } : {}),
       })
       const s = r?.summary || ''
+      const missing = Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : []
       setOhSummary(s)
       setOhShort(r?.short || '')
-      setOhMissing(Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : [])
+      setOhMissing(missing)
       setOhMissSel(new Set())
+      setOhStruct(null)          // purani chat/purane run ki table naye summary par na tiki rahe
       if (r?.count != null) setOhCount(Number(r.count) || 0)   // har generate par +1
-      try {
-        if (s) localStorage.setItem('oh-' + cid, s)
-        localStorage.setItem('ohx-' + cid, JSON.stringify({
-          short: r?.short || '',
-          missing: Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : [],
-        }))
-      } catch { /* ignore */ }
-      // The structured details of this latest order go straight into the Quote
-      // form's prefill — so the Quote tab opens already filled (auto-fill on
-      // generate). The overlay keys are the panel's own field names, which is
-      // exactly what refreshPrefill overlays onto the Printshop mapping.
-      const q = r?.quote
-      if (q && typeof q === 'object') {
-        const overlay = { ...q }
-        // An empty rows array would wipe any line items already captured — only
-        // push rows when the AI actually found some in the chat.
-        if (!Array.isArray(overlay.line_items) || overlay.line_items.length === 0) delete overlay.line_items
-        try { await psLead.refreshPrefill(overlay); setOhFilledQuote(true) }
-        catch { /* keep the summary; the quote just won't auto-fill this time */ }
-      }
+      try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
+      ohxSave({ short: r?.short || '', missing, struct: null })
+      // (1) ke turant baad (2): summary ko structured fields me todo, taaki table
+      // bhari hui khule. Yeh fail ho to summary phir bhi rehti hai — agent
+      // "Read details from summary" se dobara chala sakta hai.
+      if (s) await extractStructured(s)
     } catch (e) { setErr(e.message || 'Order summary failed') } finally { setOhBusy(false) }
   }
 
   // The summary is the AI's draft; the agent can change it before it goes out.
-  const saveOhEdit = () => {
+  const saveOhEdit = async () => {
     const v = ohDraft.trim()
+    const changed = v !== ohSummary
     setOhSummary(v); setOhEditing(false)
     try { if (cid) { v ? localStorage.setItem('oh-' + cid, v) : localStorage.removeItem('oh-' + cid) } } catch { /* ignore */ }
+    // Summary badal gayi to (2) ki table ab purani baat keh rahi hai — dobara nikalo,
+    // warna agent edit karta kuch aur hai aur quote me jata kuch aur.
+    if (changed && v) await extractStructured(v)
   }
   // Send the order summary into the customer's conversation as a message.
   // Chuni hui missing cheezein ek message me: settings wali ek line + numbered sawaal.
@@ -1793,18 +1908,18 @@ export default function LeadPanel({ conv, onClose }) {
         {tab === 'orderhistory' && (<div className="space-y-3">
           <div>
             <h3 className="text-sm font-bold text-slate-800">Order Summary</h3>
-            <p className="text-[11px] leading-snug text-slate-500">AI reads the whole chat and generates a summary of the customer's <b>latest order</b> — products, qty, sizes, colors, artwork, price, payment &amp; delivery — and auto-fills those details into the <b>Quote</b> tab. You can add a custom instruction (optional).</p>
+            <p className="text-[11px] leading-snug text-slate-500">Four steps: AI reads the chat and writes the <b>summary</b> (1); the summary is broken into <b>editable order details</b> (2); those details fill the <b>quotation</b> (3); and a <b>short summary</b> goes to the customer (4).</p>
           </div>
           {/* The prompt this summary is generated from, and which model runs it. */}
           <div className="rounded-lg border border-slate-200 bg-slate-50/70">
             <button onClick={() => setOhCfgOpen((v) => !v)}
               className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
               <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                ⚙ Prompt &amp; Model
+                &#9881; Prompt &amp; Model
                 {ohCfg?.is_custom && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">custom</span>}
               </span>
               <span className="flex items-center gap-2">
-                <span className="max-w-[180px] truncate text-[10px] font-semibold text-slate-500">{ohCfg?.model || '…'}</span>
+                <span className="max-w-[180px] truncate text-[10px] font-semibold text-slate-500">{ohCfg?.model || 'loading…'}</span>
                 <span className="text-[11px] text-slate-400">{ohCfgOpen ? '▲' : '▼'}</span>
               </span>
             </button>
@@ -1847,163 +1962,316 @@ export default function LeadPanel({ conv, onClose }) {
               </div>
             )}
           </div>
-          <textarea value={ohPrompt} onChange={(e) => setOhPrompt(e.target.value)} rows={2}
-            placeholder="Optional extra instruction for this run (e.g. 'only pricing and payment')…"
-            className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] outline-none focus:border-brand-500" />
-          <div className="flex flex-wrap items-center gap-2">
-            <button onClick={generateOrderHistory} disabled={ohBusy || !cid}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-[12px] font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
-              {ohBusy ? 'Generating…' : (ohSummary ? '↻ Regenerate' : '✨ Generate order summary')}
-            </button>
-            {/* Is chat ki summary ab tak kitni baar bani — har generate par +1. */}
-            <span title="How many times this chat's order summary has been generated"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-500">
-              Generated
-              <span className="grid h-5 min-w-5 place-items-center rounded-full bg-slate-800 px-1.5 text-[11px] font-bold tabular-nums text-white">{ohCount}</span>
-              {ohCount === 1 ? 'time' : 'times'}
-            </span>
-          </div>
-          {ohBusy && <div className="rounded-lg border border-dashed border-brand-200 bg-brand-50/40 p-4 text-center text-[12px] text-brand-700">🧾 Reading the chat and building the latest order summary…</div>}
-          {!ohBusy && ohSummary && ohEditing && (
-            <div className="rounded-lg border border-brand-200 bg-white p-3">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Edit Order Summary</span>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => setOhEditing(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
-                  <button onClick={saveOhEdit} className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
-                </div>
-              </div>
-              <textarea value={ohDraft} onChange={(e) => setOhDraft(e.target.value)} rows={12}
-                className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
-            </div>
-          )}
-          {!ohBusy && ohSummary && !ohEditing && (
-            <div className="rounded-lg border border-slate-200 bg-white p-3">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Latest Order Summary</span>
-                <div className="flex items-center gap-2.5">
-                  <button onClick={() => { setOhDraft(ohSummary); setOhEditing(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
-                  <button onClick={() => { navigator.clipboard?.writeText(ohSummary) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
-                  <button onClick={convertToQuotation} disabled={ohConverting}
-                    title="Read this summary and fill the Quote form with it"
-                    className="rounded-md bg-violet-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-violet-700 disabled:opacity-50">
-                    {ohConverting ? 'Converting…' : '⇢ Convert to Quotation'}
-                  </button>
-                  <button onClick={sendOhToChat} disabled={ohSending}
-                    className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
-                    {ohSending ? 'Sending…' : '➤ Send to Chat'}
-                  </button>
-                </div>
-              </div>
-              <div className="space-y-0.5 text-[12.5px] leading-relaxed text-slate-800">
-                {ohSummary.split('\n').map((raw, i) => {
-                  const bullet = /^\s*[-•*]\s+/.test(raw)
-                  const line = raw.replace(/\*\*/g, '').replace(/`/g, '').replace(/^\s*#+\s*/, '').replace(/^\s*[-•*]\s+/, '').replace(/\*/g, '').trim()
-                  if (!line) return <div key={i} className="h-1.5" />
-                  const ci = line.indexOf(':')
-                  const isLabel = !bullet && ci > 0 && ci <= 26
-                  return (
-                    <div key={i} className={bullet ? 'pl-4' : ''}>
-                      {bullet && <span className="text-slate-400">• </span>}
-                      {isLabel
-                        ? <><span className="font-semibold text-slate-900">{line.slice(0, ci)}:</span>{line.slice(ci + 1)}</>
-                        : line}
+
+          {/* ─────────── 1. Generate the summary ─────────── */}
+          <OsStep n={1} title="Order Summary" hint="AI reads the whole chat and writes up the customer's latest order."
+            right={
+              <span title="How many times this chat's order summary has been generated"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-500">
+                Generated
+                <span className="grid h-4 min-w-4 place-items-center rounded-full bg-slate-800 px-1 text-[10px] font-bold tabular-nums text-white">{ohCount}</span>
+                {ohCount === 1 ? 'time' : 'times'}
+              </span>
+            }>
+            <div className="space-y-2">
+              <textarea value={ohPrompt} onChange={(e) => setOhPrompt(e.target.value)} rows={2}
+                placeholder="Optional extra instruction for this run (e.g. 'only pricing and payment')…"
+                className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] outline-none focus:border-brand-500" />
+              <button onClick={generateOrderHistory} disabled={ohBusy || !cid}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-[12px] font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
+                {ohBusy ? 'Generating…' : (ohSummary ? '↻ Regenerate' : '✨ Generate order summary')}
+              </button>
+
+              {ohBusy && <div className="rounded-lg border border-dashed border-brand-200 bg-brand-50/40 p-4 text-center text-[12px] text-brand-700">🧾 Reading the chat and building the latest order summary…</div>}
+
+              {!ohBusy && ohSummary && ohEditing && (
+                <div className="rounded-lg border border-brand-200 bg-white p-3">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Edit Order Summary</span>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => setOhEditing(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
+                      <button onClick={saveOhEdit} className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
                     </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-          {/* Jo cheezein quote ke liye abhi missing hain — summary ke NEECHE, alag.
-              Tick karo aur seedha customer ko bhej do. */}
-          {!ohBusy && ohMissing.length > 0 && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-amber-700">
-                  Missing for the quote ({ohMissing.length})
-                </span>
-                <span className="flex items-center gap-2 text-[11px]">
-                  <button onClick={() => setOhMissSel(new Set(ohMissing.map((_, i) => i)))}
-                    className="font-semibold text-amber-700 underline hover:text-amber-900">Select all</button>
-                  {ohMissSel.size > 0 && (
-                    <button onClick={() => setOhMissSel(new Set())} className="font-semibold text-slate-500 underline hover:text-slate-700">Clear</button>
-                  )}
-                </span>
-              </div>
-              <div className="space-y-1">
-                {ohMissing.map((m, i) => {
-                  const on = ohMissSel.has(i)
-                  return (
-                    <label key={i} className={`flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 ${on ? 'bg-amber-100/70' : 'hover:bg-amber-100/40'}`}>
-                      <input type="checkbox" checked={on} onChange={() => setOhMissSel((s) => {
-                        const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n
-                      })} className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-600" />
-                      <span className="flex-1 text-[12px] leading-snug text-amber-900">
-                        {m.customer_question || m.reason || m.field}
-                        {m.field && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">{m.field}</span>}
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
-              {ohMissSel.size > 0 && (
-                <div className="mt-2 border-t border-amber-200 pt-2">
-                  <p className="mb-1.5 whitespace-pre-wrap rounded-md bg-white/70 px-2 py-1.5 text-[11px] leading-snug text-slate-600">{missingMessage()}</p>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-amber-800">{ohMissSel.size} selected</span>
-                    <button onClick={sendMissingToChat} disabled={ohSending}
-                      className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50">
-                      {ohSending ? 'Sending…' : `➤ Send to Chat (${ohMissSel.size})`}
-                    </button>
                   </div>
+                  <textarea value={ohDraft} onChange={(e) => setOhDraft(e.target.value)} rows={12}
+                    className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
+                  <p className="mt-1.5 text-[10.5px] text-slate-400">Saving re-reads the details in step 2 from your edited text.</p>
                 </div>
               )}
-            </div>
-          )}
 
-          {/* Chhoti, bhejne wali summary — yahi customer ko jaati hai. Edit bhi ho sakti hai. */}
-          {!ohBusy && ohShort && (
-            <div className="rounded-lg border border-brand-200 bg-white p-3">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Short summary — to send</span>
-                <div className="flex items-center gap-2.5">
-                  {ohShortEdit ? (
-                    <>
-                      <button onClick={() => setOhShortEdit(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
-                      <button onClick={() => { setOhShort(ohShortDraft); setOhShortEdit(false) }}
-                        className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
-                    </>
-                  ) : (
-                    <>
-                      <button onClick={() => { setOhShortDraft(ohShort); setOhShortEdit(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
-                      <button onClick={() => { navigator.clipboard?.writeText(ohShort) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
-                      <button onClick={sendShortToChat} disabled={ohSending}
+              {!ohBusy && ohSummary && !ohEditing && (
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Latest Order Summary</span>
+                    <div className="flex items-center gap-2.5">
+                      <button onClick={() => { setOhDraft(ohSummary); setOhEditing(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
+                      <button onClick={() => { navigator.clipboard?.writeText(ohSummary) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
+                      <button onClick={sendOhToChat} disabled={ohSending}
                         className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
                         {ohSending ? 'Sending…' : '➤ Send to Chat'}
                       </button>
-                    </>
-                  )}
+                    </div>
+                  </div>
+                  <div className="space-y-0.5 text-[12.5px] leading-relaxed text-slate-800">
+                    {ohSummary.split('\n').map((raw, i) => {
+                      const bullet = /^\s*[-•*]\s+/.test(raw)
+                      const line = raw.replace(/\*\*/g, '').replace(/`/g, '').replace(/^\s*#+\s*/, '').replace(/^\s*[-•*]\s+/, '').replace(/\*/g, '').trim()
+                      if (!line) return <div key={i} className="h-1.5" />
+                      const ci = line.indexOf(':')
+                      const isLabel = !bullet && ci > 0 && ci <= 26
+                      return (
+                        <div key={i} className={bullet ? 'pl-4' : ''}>
+                          {bullet && <span className="text-slate-400">• </span>}
+                          {isLabel
+                            ? <><span className="font-semibold text-slate-900">{line.slice(0, ci)}:</span>{line.slice(ci + 1)}</>
+                            : line}
+                        </div>
+                      )
+                    })}
+                  </div>
                 </div>
-              </div>
-              {ohShortEdit ? (
-                <textarea value={ohShortDraft} onChange={(e) => setOhShortDraft(e.target.value)} rows={10}
-                  className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
-              ) : (
-                <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-800">{ohShort}</p>
               )}
-            </div>
-          )}
 
-          {!ohBusy && ohFilledQuote && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
-              <span className="text-[11px] font-semibold text-emerald-800">✓ These details were filled into the Quote form.</span>
-              <button onClick={() => setTab('quote')}
-                className="shrink-0 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">
-                Open Quote →
-              </button>
+              {!ohBusy && !ohSummary && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-8 text-center text-[12px] text-slate-400">No summary yet — click "Generate" above.</div>}
             </div>
-          )}
-          {!ohBusy && !ohSummary && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-8 text-center text-[12px] text-slate-400">No summary yet — click "Generate" above.</div>}
+          </OsStep>
+
+          {/* ─────────── 2. Structured, editable order details ───────────
+              Yeh (3) ka SOURCE hai. Jo yahan dikh raha hai wahi quotation me
+              jayega — isliye khaali fields bhi dikhte hain, taaki agent bhar sake. */}
+          <OsStep n={2} title="Order Details" hint="Pulled out of the summary. Correct anything here — the quotation is built from this table, not from the text."
+            right={ohSummary ? (
+              <button onClick={() => extractStructured()} disabled={ohStructBusy || ohBusy}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+                {ohStructBusy ? 'Reading…' : (ohStruct ? '↻ Re-read from summary' : '⇣ Read from summary')}
+              </button>
+            ) : null}>
+
+            {ohStructBusy && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-center text-[12px] text-slate-500">Breaking the summary into fields…</div>}
+
+            {!ohStructBusy && !ohStruct && (
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-6 text-center text-[12px] text-slate-400">
+                {ohSummary ? 'Nothing read yet — use "Read from summary".' : 'Generate a summary first.'}
+              </div>
+            )}
+
+            {!ohStructBusy && ohStruct && (() => {
+              const rows = osRows()
+              const kind = rows[0]?.quote_type || 'apparel'
+              const cols = OS_ROW_COLS[kind] || OS_ROW_COLS.apparel
+              const cell = 'w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-[11.5px] text-slate-800 outline-none hover:border-slate-200 focus:border-brand-500 focus:bg-white'
+              const qty = rows.reduce((n, r) => n + (Number(r.quantity) || 0), 0)
+              const goods = rows.reduce((n, r) => n + (Number(r.amount) || 0), 0)
+              return (
+                <div className="space-y-3">
+                  {/* Line items */}
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                        Line items{rows.length ? ' — ' + kind : ''}
+                      </span>
+                      <button onClick={addOsRow} className="text-[10.5px] font-bold text-brand-600 hover:text-brand-700">+ Add row</button>
+                    </div>
+                    <div className="overflow-x-auto rounded-lg border border-slate-200">
+                      <table className="w-full border-collapse text-[11.5px]">
+                        <thead className="bg-slate-50">
+                          <tr className="text-left text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                            {cols.map((c) => <th key={c[0]} className="px-1.5 py-1.5 font-bold">{c[1]}</th>)}
+                            <th className="w-[56px] px-1.5 py-1.5 text-right font-bold">Qty</th>
+                            <th className="w-[76px] px-1.5 py-1.5 text-right font-bold">Rate</th>
+                            <th className="w-[84px] px-1.5 py-1.5 text-right font-bold">Amount</th>
+                            <th className="w-6" />
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.length === 0 && (
+                            <tr><td colSpan={cols.length + 4} className="px-2 py-4 text-center text-[11.5px] text-slate-400">No line items — add one, or re-read from the summary.</td></tr>
+                          )}
+                          {rows.map((r, i) => (
+                            <tr key={i} className="border-t border-slate-100 align-top hover:bg-slate-50/60">
+                              {cols.map((c) => (
+                                <td key={c[0]} className={'px-1 py-0.5 ' + (c[3] || '')}>
+                                  <input value={r[c[0]] ?? ''} type={c[2] === 'num' ? 'number' : 'text'}
+                                    onChange={(e) => setOsCell(i, c[0], c[2] === 'num' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)}
+                                    className={cell + (c[2] === 'num' ? ' text-right tabular-nums' : '')} />
+                                </td>
+                              ))}
+                              <td className="px-1 py-0.5">
+                                <input value={r.quantity ?? ''} type="number" min="0"
+                                  onChange={(e) => setOsCell(i, 'quantity', e.target.value === '' ? '' : Number(e.target.value))}
+                                  className={cell + ' text-right tabular-nums'} />
+                              </td>
+                              <td className="px-1 py-0.5">
+                                <input value={r.unit_price ?? ''} type="number" min="0" step="0.01"
+                                  onChange={(e) => setOsCell(i, 'unit_price', e.target.value === '' ? '' : Number(e.target.value))}
+                                  className={cell + ' text-right tabular-nums'} />
+                              </td>
+                              <td className="px-1 py-0.5">
+                                <input value={r.amount ?? ''} type="number" min="0" step="0.01"
+                                  onChange={(e) => setOsCell(i, 'amount', e.target.value === '' ? '' : Number(e.target.value))}
+                                  className={cell + ' text-right font-semibold tabular-nums'} />
+                              </td>
+                              <td className="px-0.5 py-0.5 text-center">
+                                <button onClick={() => delOsRow(i)} title="Remove this row"
+                                  className="text-[13px] leading-none text-slate-300 hover:text-rose-600">×</button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        {rows.length > 0 && (
+                          <tfoot>
+                            <tr className="border-t border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700">
+                              <td colSpan={cols.length} className="px-1.5 py-1.5 text-right">Goods total</td>
+                              <td className="px-1.5 py-1.5 text-right tabular-nums">{qty}</td>
+                              <td />
+                              <td className="px-1.5 py-1.5 text-right tabular-nums">{osMoney(goods)}</td>
+                              <td />
+                            </tr>
+                          </tfoot>
+                        )}
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Charges — never line items */}
+                  <div>
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Charges &amp; total</span>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                      {OS_MONEY_FIELDS.map((f) => (
+                        <label key={f[0]} className="block">
+                          <span className="mb-0.5 block text-[10px] font-semibold text-slate-400">{f[1]}</span>
+                          <input value={ohStruct[f[0]] ?? ''} type="number" min="0" step="0.01"
+                            onChange={(e) => setOsField(f[0], e.target.value === '' ? '' : Number(e.target.value))}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-[11.5px] tabular-nums outline-none focus:border-brand-500" />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Delivery, contact, payment */}
+                  <div>
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Delivery, contact &amp; payment</span>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                      {OS_DETAIL_FIELDS.map((f) => (
+                        <label key={f[0]} className="block">
+                          <span className="mb-0.5 block text-[10px] font-semibold text-slate-400">{f[1]}</span>
+                          <input value={ohStruct[f[0]] ?? ''} type={f[2] === 'date' ? 'date' : 'text'}
+                            onChange={(e) => setOsField(f[0], e.target.value)}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11.5px] outline-none focus:border-brand-500" />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Notes */}
+                  <div className="space-y-1.5">
+                    {OS_LONG_FIELDS.map((f) => (
+                      <label key={f[0]} className="block">
+                        <span className="mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-slate-400">{f[1]}</span>
+                        <textarea value={ohStruct[f[0]] ?? ''} rows={2}
+                          onChange={(e) => setOsField(f[0], e.target.value)}
+                          className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11.5px] leading-snug outline-none focus:border-brand-500" />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )
+            })()}
+
+            {/* Jo cheezein quote ke liye abhi missing hain. Tick karo aur seedha customer ko bhej do. */}
+            {!ohBusy && ohMissing.length > 0 && (
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-amber-700">
+                    Still missing — ask the customer ({ohMissing.length})
+                  </span>
+                  <span className="flex items-center gap-2 text-[11px]">
+                    <button onClick={() => setOhMissSel(new Set(ohMissing.map((_, i) => i)))}
+                      className="font-semibold text-amber-700 underline hover:text-amber-900">Select all</button>
+                    {ohMissSel.size > 0 && (
+                      <button onClick={() => setOhMissSel(new Set())} className="font-semibold text-slate-500 underline hover:text-slate-700">Clear</button>
+                    )}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {ohMissing.map((m, i) => {
+                    const on = ohMissSel.has(i)
+                    return (
+                      <label key={i} className={'flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 ' + (on ? 'bg-amber-100/70' : 'hover:bg-amber-100/40')}>
+                        <input type="checkbox" checked={on} onChange={() => setOhMissSel((s) => {
+                          const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n
+                        })} className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-600" />
+                        <span className="flex-1 text-[12px] leading-snug text-amber-900">
+                          {m.customer_question || m.reason || m.field}
+                          {m.field && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">{m.field}</span>}
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+                {ohMissSel.size > 0 && (
+                  <div className="mt-2 border-t border-amber-200 pt-2">
+                    <p className="mb-1.5 whitespace-pre-wrap rounded-md bg-white/70 px-2 py-1.5 text-[11px] leading-snug text-slate-600">{missingMessage()}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-amber-800">{ohMissSel.size} selected</span>
+                      <button onClick={sendMissingToChat} disabled={ohSending}
+                        className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50">
+                        {ohSending ? 'Sending…' : '➤ Send to Chat (' + ohMissSel.size + ')'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </OsStep>
+
+          {/* ─────────── 3. Into the quotation ─────────── */}
+          <OsStep n={3} title="Convert to Quotation" hint="Fills the Quote form with exactly what step 2 shows — no second AI pass.">
+            <div className="flex flex-wrap items-center gap-2">
+              <button onClick={convertToQuotation} disabled={ohConverting || !ohStruct}
+                title={ohStruct ? 'Fill the Quote form from the details above' : 'Read the order details in step 2 first'}
+                className="rounded-lg bg-violet-600 px-4 py-2 text-[12px] font-bold text-white hover:bg-violet-700 disabled:opacity-50">
+                {ohConverting ? 'Converting…' : '⇢ Convert to Quotation'}
+              </button>
+              {ohStruct
+                ? <span className="text-[11px] text-slate-500">{osRows().length} line {osRows().length === 1 ? 'item' : 'items'} ready</span>
+                : <span className="text-[11px] text-slate-400">Waiting on step 2.</span>}
+            </div>
+            {ohFilledQuote && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                <span className="text-[11px] font-semibold text-emerald-800">✓ These details were filled into the Quote form.</span>
+                <button onClick={() => setTab('quote')}
+                  className="shrink-0 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">
+                  Open Quote →
+                </button>
+              </div>
+            )}
+          </OsStep>
+
+          {/* ─────────── 4. Short summary for the customer ─────────── */}
+          <OsStep n={4} title="Short Summary — for the customer" hint="The short confirmation that actually goes into the chat."
+            right={!ohShort ? null : (ohShortEdit ? (
+              <>
+                <button onClick={() => setOhShortEdit(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
+                <button onClick={() => { setOhShort(ohShortDraft); setOhShortEdit(false); ohxSave({ short: ohShortDraft }) }}
+                  className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
+              </>
+            ) : (
+              <>
+                <button onClick={() => { setOhShortDraft(ohShort); setOhShortEdit(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
+                <button onClick={() => { navigator.clipboard?.writeText(ohShort) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
+                <button onClick={sendShortToChat} disabled={ohSending}
+                  className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+                  {ohSending ? 'Sending…' : '➤ Send to Chat'}
+                </button>
+              </>
+            ))}>
+            {!ohShort && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-6 text-center text-[12px] text-slate-400">Comes with the summary in step 1.</div>}
+            {ohShort && (ohShortEdit
+              ? <textarea value={ohShortDraft} onChange={(e) => setOhShortDraft(e.target.value)} rows={10}
+                  className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
+              : <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-800">{ohShort}</p>)}
+          </OsStep>
         </div>)}
 
         {tab === 'shipping' && (<div className="space-y-3">
