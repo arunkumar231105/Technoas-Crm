@@ -4067,11 +4067,16 @@ const MIME_BY_EXT = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   zip: 'application/zip', ai: 'application/postscript', eps: 'application/postscript', psd: 'image/vnd.adobe.photoshop',
 }
-function sendArtworkBytes(res, f) {
+// download=1 -> browser file save kare; warna inline, kyunki chat ka <img> isi
+// endpoint se image dikhata hai. Filename yahan se bhejna zaroori hai: extension
+// sirf server ko pata hai (file_type), aur browser me banaya gaya naam
+// "image-91931090" bina .jpg ke save hota tha - Windows use khol hi nahi pata tha.
+function sendArtworkBytes(res, f, download = false) {
   const ext = String(f.file_type || 'jpg').toLowerCase()
   const mime = MIME_BY_EXT[ext] || (ext.length <= 4 ? `image/${ext}` : 'application/octet-stream')
+  const base = String(f.artwork_no || 'image').replace(/[^\w.-]+/g, '_')
   res.set('Content-Type', mime)
-  res.set('Content-Disposition', `inline; filename="${f.artwork_no}.${ext}"`)
+  res.set('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${base}.${ext}"`)
   res.set('Cache-Control', 'private, max-age=86400')
   res.send(f.image_data)
 }
@@ -4081,7 +4086,7 @@ app.get('/api/artworks/:id/file', authImg, async (req, res) => {
     const f = await getArtworkFile(req.params.id)
     if (!f) return res.status(404).json({ error: 'not found' })
     if (!f.image_data) return res.status(410).json({ error: 'image bytes not stored (source URL had expired)' })
-    sendArtworkBytes(res, f)
+    sendArtworkBytes(res, f, req.query.download === '1')
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 
@@ -4093,7 +4098,7 @@ app.get('/api/artwork-file', authImg, async (req, res) => {
     if (!name) return res.status(400).json({ error: 'name required' })
     const f = await getArtworkFileByName(name)
     if (!f) return res.status(404).json({ error: 'not stored' })
-    sendArtworkBytes(res, f)
+    sendArtworkBytes(res, f, req.query.download === '1')
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 

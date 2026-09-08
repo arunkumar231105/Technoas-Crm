@@ -614,22 +614,25 @@ export default function Dashboard() {
       text: m.text || ((m.attachments || []).length ? '📷 Photo' : '') })
     setTimeout(() => draftRef.current?.focus(), 30)
   }
-  // Download: image ki apni PG copy (blob) laa kar browser download trigger.
-  const downloadImage = async (att) => {
+  // Download: seedha link, SYNCHRONOUS user-gesture ke andar (wahi tarika jo neeche
+  // downloadChatDoc use karta hai). Pehle yahan fetch + blob tha; us await ke baad
+  // a.click() gesture ke bahar chala jata tha aur Chrome download chup-chaap rok
+  // deta tha - server har baar 200 aur poori file bhejta rehta tha, magar kuch save
+  // nahi hota tha. Naam bhi ab server deta hai (Content-Disposition), warna file
+  // bina extension ke girti thi: "image-91931090", jise Windows khol nahi pata.
+  const downloadImage = (att) => {
     if (!att) return
-    try {
-      let href = att.url, revoke = null
-      if (att.name) {
-        const res = await fetch(`/api/artwork-file?name=${encodeURIComponent(att.name)}`, { headers: { Authorization: `Bearer ${getToken() || ''}` } })
-        if (!res.ok) throw new Error('http ' + res.status)
-        href = URL.createObjectURL(await res.blob()); revoke = href
-      }
-      if (!href) throw new Error('image not available')
-      const a = document.createElement('a'); a.href = href
-      a.download = att.name || `image-${Date.now()}.jpg`
+    if (att.name) {
+      const a = document.createElement('a')
+      a.href = `/api/artwork-file?name=${encodeURIComponent(att.name)}&download=1&t=${encodeURIComponent(getToken() || '')}`
+      a.download = att.name       // sirf fallback - server ka filename isse jeet jata hai
       document.body.appendChild(a); a.click(); a.remove()
-      if (revoke) setTimeout(() => URL.revokeObjectURL(revoke), 5000)
-    } catch (ex) { toast(`Download failed: ${ex.message}`, 'error') }
+      return
+    }
+    // Sirf Meta ka CDN link bacha hai. Wo doosre origin par hai, isliye `download`
+    // ignore ho jata hai - browser use kholega, agent wahan se save kar le.
+    if (att.url) { window.open(att.url, '_blank', 'noopener'); toast('Opened in a new tab — right-click to save it', 'info'); return }
+    toast('This image is not stored in the CRM', 'error')
   }
 
   // Poori conversation (text + images + timeline) ko Word .docx me download karo.
