@@ -69,6 +69,11 @@ const JWT_SECRET = process.env.JWT_SECRET || 'technocas-dev-secret-change-in-pro
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '30d'
 
 const app = express()
+// ETag band. Express har JSON par ETag lagata tha, browser revalidate karta tha,
+// aur Express 304 (empty body) bhejta tha — jise client "not ok" maan kar throw kar
+// deta hai. Iska natija: Order Summary ka Prompt & Model panel khaali khul jata tha.
+// Dynamic CRM data ko conditionally cache karne ka koi faayda hai bhi nahi.
+app.set('etag', false)
 app.use(cors())
 app.use(express.json({ limit: '25mb' }))   // large enough for base64 file uploads in the AI assistant
 

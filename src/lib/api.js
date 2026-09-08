@@ -17,6 +17,10 @@ async function request(path, { method = 'GET', body, headers = {}, signal } = {}
   const token = getToken()
   const res = await fetch(path, {
     method,
+    // API data hamesha taaza chahiye. Iske bina browser conditional request bhejta
+    // hai aur 304 (empty body) wapas aata hai, jise neeche ka !res.ok throw kar deta
+    // hai — aur call karne wala samajhta hai ki request fail ho gayi.
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
