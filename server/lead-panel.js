@@ -209,10 +209,7 @@ export const FIELD_SECTION = Object.fromEntries([
 ].flatMap(([section, keys]) => keys.map((k) => [k, section])))
 
 // conversation (in-memory id / DB uuid / legacy_id) -> DB conversation row
-// Exported so the payment-link route can derive the same Printshop customer id
-// completeLead() uses — one definition, so the two can never disagree about
-// which customer a conversation belongs to.
-export async function resolveIds(conversationId) {
+async function resolveIds(conversationId) {
   const r = await dbQuery(
     `SELECT conversation_id, legacy_id, customer_id, channel
        FROM app.conversations
@@ -225,7 +222,7 @@ export async function resolveIds(conversationId) {
 // conversation_id (UUID FK), conversation_primary_id, AUR legacy_id (fb:/ig:… string).
 // ensureLeadForConversation (index.js) legacy_id se lead banata hai (conversation_id NULL rehta),
 // isliye sirf conversation_id pe match karne se woh lead nahi milta tha -> duplicate ban jaata tha.
-export async function findLead(co) {
+async function findLead(co) {
   const r = await dbQuery(
     `SELECT * FROM app.leads
       WHERE conversation_id = $1
@@ -235,7 +232,7 @@ export async function findLead(co) {
   return r.rows[0] || null
 }
 
-export async function ensureLead(co) {
+async function ensureLead(co) {
   const found = await findLead(co)
   if (found) {
     // Purani row me jo identity/customer link missing hai use bhar do, taake aage har
@@ -787,7 +784,7 @@ Rules:
 - If no quote/pricing discussed, return "line_items": [] and "" for totals.
 - Output valid JSON only, no commentary.`
 
-export async function extractFields(conversationId) {
+export async function extractFields(conversationId, { model } = {}) {
   const conv = findById('conversations', conversationId)
   const msgs = getAll('messages').filter((m) => m.conversation_id === conversationId)
   if (!msgs.length) return { empty: true }
@@ -796,7 +793,9 @@ export async function extractFields(conversationId) {
   ).join('\n').slice(-9000)
   const today = new Date().toISOString().slice(0, 10)
   const user = `Today's date: ${today}\nCustomer name: ${conv?.name || 'Unknown'}\nChannel: ${conv?.channel || ''}\n\nConversation transcript (oldest to newest):\n${transcript}`
-  const fields = await chatJSON(EXTRACT_SYSTEM, user)   // gpt-4o-mini: fast + reliable; structured extraction ke liye accurate enough
+  // Model Settings > AI Models se aata hai; na diya ho to ai.js ka default
+  // (gpt-4o-mini: structured extraction ke liye tez aur kaafi accurate).
+  const fields = await chatJSON(EXTRACT_SYSTEM, user, { tag: 'lead-extract', ...(model ? { model } : {}) })
   return { ok: true, fields }
 }
 
@@ -875,14 +874,12 @@ export async function getLeadScore(conversationId) {
   return { qualification, purchase_intent, temperature }
 }
 
-// Exported so the payment-link route derives the same Printshop customer id
-// this file does — one definition, so the two cannot disagree.
-export const stableUuidFromText = (text) => {
+const stableUuidFromText = (text) => {
   const h = createHash('md5').update(String(text)).digest('hex')
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`
 }
 
-export const publicSource = (channel) => ({
+const publicSource = (channel) => ({
   Facebook: 'Facebook Messenger',
   Instagram: 'Instagram',
   WhatsApp: 'WhatsApp',
@@ -933,10 +930,6 @@ export async function completeLead(conversationId) {
   const product = bundle.product || {}
   const shipping = bundle.shipping || {}
   const conv = findById('conversations', conversationId)
-  // The customer the agent created from the panel's Printshop form, if they
-  // have. Without this, Submit/Complete would not recognise it and would insert
-  // a second customer for the same conversation under its own derived id.
-  const linkedCustomerId = (await findLead(co))?.extra?.printshop_customer_id || null
   const legacyId = co.legacy_id || String(conversationId)
   const leadId = stableUuidFromText(`crm:${legacyId}`)
   const productId = stableUuidFromText(`crm-product:${legacyId}`)
@@ -955,10 +948,7 @@ export async function completeLead(conversationId) {
   const customerName = bundle.customerName || [customer.first_name, customer.last_name].filter(Boolean).join(' ') || conv?.name || 'Unknown'
   const customerStatus = ['prospect', 'active', 'inactive', 'blocked', 'archived'].includes(String(customer.cust_status || '').toLowerCase())
     ? String(customer.cust_status).toLowerCase()
-    // 'active', matching Printshop's own default. A customer record is created
-    // when there is real business behind it, so calling every one a prospect
-    // said the wrong thing about people who had already ordered.
-    : 'active'
+    : 'prospect'
 
   const client = await getClient()
   let rows
@@ -1014,13 +1004,11 @@ export async function completeLead(conversationId) {
          JOIN synced_lead sl ON true
         WHERE c.deleted_at IS NULL
           AND (
-            ($63::text IS NOT NULL AND c.id = $63::uuid)
-            OR c.lead_id = sl.id
+            c.lead_id = sl.id
             OR c.id = (SELECT customer_id FROM public.leads WHERE id = sl.id)
             OR ($51::text IS NOT NULL AND lower(c.email) = lower($51::text))
           )
-        ORDER BY ($63::text IS NOT NULL AND c.id = $63::uuid) DESC,
-                 (c.lead_id = sl.id) DESC, c.created_at
+        ORDER BY (c.lead_id = sl.id) DESC, c.created_at
         LIMIT 1
      ), updated_customer AS (
        UPDATE public.customers c SET
@@ -1149,7 +1137,7 @@ export async function completeLead(conversationId) {
       customer.mobile_number || customer.phone || null, customer.whatsapp || null,
       customer.preferred_language || null, customer.segment || null,
       customer.loyalty_tier || null, customerStatus, customer.customer_notes || null,
-      shippingAddress, billingAddress, linkedCustomerId,
+      shippingAddress, billingAddress,
     ]))
     if (!rows[0]) throw new Error('Customer sync produced no linked record')
     await client.query(

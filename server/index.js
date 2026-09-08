@@ -31,11 +31,64 @@ const availableModels = () => chatModels().filter((m) => (
     : m.provider === 'groq' ? groqConfigured()
       : aiConfigured()
 ))
-// UI se badla hua prompt/model settings me rehta hai; na ho to upar wale defaults.
+
+// ── Kaunsa AI feature kaunsa model use kare ──────────────────────────────────
+// Pehle har feature ka model ya code me likha tha ya .env me, to badalne ke liye
+// server restart karna padta tha aur kisi ko pata nahi chalta tha ki kya kahan
+// chal raha hai. Ab poori list ek jagah hai, Settings > AI Models se badalti hai,
+// DB me rehti hai, aur turant lagu hoti hai.
+const AI_FEATURES = [
+  { key: 'reply', label: 'Suggested chat replies',
+    desc: 'The reply drafts the agent sees under a customer message.',
+    def: () => REPLY_MODEL() },
+  { key: 'order_summary', label: 'Order Summary',
+    desc: 'Reads the whole chat and writes the latest order up.',
+    def: () => ORDER_SUMMARY_MODEL() },
+  { key: 'to_quote', label: 'Convert to Quotation',
+    desc: 'Turns the order summary into the quotation fields.',
+    def: () => ORDER_SUMMARY_MODEL() },
+  { key: 'analyze', label: 'Analyze conversation',
+    desc: 'AI Supervisor\u2019s read of a chat: intent, sentiment, next step.',
+    def: () => aiModels().chat },
+  { key: 'translate', label: 'Translate',
+    desc: 'Translating a message to or from the customer\u2019s language.',
+    def: () => aiModels().chat },
+  { key: 'translate_verify', label: 'Verify translation',
+    desc: 'Second pass that checks a translation before it goes out.',
+    def: () => aiModels().chat },
+  { key: 'after_session', label: 'After Session',
+    desc: 'The wrap-up written when a conversation is closed.',
+    def: () => aiModels().chat },
+  { key: 'ai_mapping', label: 'AI Mapping',
+    desc: 'Matches chat wording to catalog products and fields.',
+    def: () => aiModels().chat },
+  { key: 'assistant', label: 'AI Assistant chat',
+    desc: 'The assistant page where you ask questions about the data.',
+    def: () => aiModels().chat },
+  { key: 'lead_extract', label: 'Lead field extraction',
+    desc: 'Pulls the Lead Details fields out of a conversation.',
+    def: () => aiModels().chat },
+]
+const aiFeatureDefault = (key) => {
+  const f = AI_FEATURES.find((x) => x.key === key)
+  return f ? f.def() : aiModels().chat
+}
+/** Ek feature ka model: agent ne chuna ho aur uske provider ki key lagi ho, warna default. */
+const aiModelFor = (key) => {
+  const saved = String(getSetting(`ai_model:${key}`) || '').trim()
+  if (saved && availableModels().some((m) => m.id === saved)) return saved
+  return aiFeatureDefault(key)
+}
+
+// UI se badla hua prompt settings me rehta hai; na ho to upar wala default.
 const osPrompt = () => String(getSetting('order_summary_prompt') || '').trim() || ORDER_SUMMARY_SYSTEM
+// Order Summary ka model ab registry se aata hai. `order_summary_model` purani key
+// hai — jo pehle se saved hai wo chalta rahe, isliye use fallback me rakha hai.
 const osModel = () => {
-  const saved = String(getSetting('order_summary_model') || '').trim()
-  return saved && availableModels().some((m) => m.id === saved) ? saved : ORDER_SUMMARY_MODEL()
+  const chosen = String(getSetting('ai_model:order_summary') || '').trim()
+  if (chosen && availableModels().some((m) => m.id === chosen)) return chosen
+  const legacy = String(getSetting('order_summary_model') || '').trim()
+  return legacy && availableModels().some((m) => m.id === legacy) ? legacy : ORDER_SUMMARY_MODEL()
 }
 // Har conversation ke liye "summary kitni baar generate hui" — har generate par +1.
 // Missing-list bhejte waqt sabse upar ki ek line (settings se badli ja sakti hai).
@@ -998,7 +1051,7 @@ app.post('/api/ai-mapping/message/:id/ai-generate', authRequired, async (req, re
     if (!m) return res.status(404).json({ error: 'message not found' })
     const sys = 'You map a single CRM chat message to a structured sales interpretation. Only use what the message itself says; never invent orders, amounts, or facts. Return JSON.'
     const user = `Message: "${m.body}"\nReturn JSON with keys: primary_intent, secondary_intent, purchase_intent, purchase_intent_score (0-100), sentiment (positive|neutral|negative), urgency (low|medium|high), objection_type, commercial_signal, amount, currency, payment_method, recommended_action, ai_summary, ai_confidence (0-1).`
-    const out = await chatJSON(sys, user, { tag: 'ai-mapping' })
+    const out = await chatJSON(sys, user, { tag: 'ai-mapping', model: aiModelFor('ai_mapping') })
     res.json({ prediction: out })
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
@@ -2435,7 +2488,7 @@ app.get('/api/ai/analyze/:id', authRequired, async (req, res) => {
   try {
     const kb = await ragContext(lastIn)
     const user = `${kb ? `Knowledge base (use if relevant):\n${kb}\n\n` : ''}Customer: ${conv.name} · Channel: ${conv.channel}\n\nConversation:\n${transcript}`
-    const result = await chatJSON(ANALYZE_SYSTEM, user, { tag: 'analyze' })
+    const result = await chatJSON(ANALYZE_SYSTEM, user, { tag: 'analyze', model: aiModelFor('analyze') })
     res.json({ ok: true, model: aiModels().chat, usedRag: !!kb, analysis: result })
   } catch (e) {
     res.status(e.status || 500).json({ error: e.message, code: e.code, hint: e.hint })
@@ -2539,7 +2592,7 @@ app.get('/api/leads/score/:id', authRequired, async (req, res) => {
 // AI se chat padh kar teeno tabs ke fields suggest karo (save nahi karta).
 app.get('/api/leads/extract/:id', authRequired, async (req, res) => {
   if (!aiConfigured()) return res.status(400).json({ error: 'OpenAI not configured — set OPENAI_API_KEY in server/.env' })
-  try { res.json(await extractLeadFields(req.params.id)) }
+  try { res.json(await extractLeadFields(req.params.id, { model: aiModelFor('lead_extract') })) }
   catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
 // BULK: jin conversations me order hua hai, unki fields AI se nikaal kar DB me bhar do.
@@ -2581,6 +2634,36 @@ app.post('/api/leads/order-summary/:id', authRequired, async (req, res) => {
       model, count,
     })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
+})
+
+// Settings > AI Models — kaunsa feature kaunsa model use karta hai.
+// `chosen` = agent ne kya chuna (khaali = default), `effective` = abhi asal me
+// kya chal raha hai, `is_default` = dono barabar hain ya nahi.
+app.get('/api/ai/model-config', authRequired, (req, res) => {
+  res.json({
+    models: availableModels(),
+    embed_model: aiModels().embed,
+    features: AI_FEATURES.map((f) => {
+      const chosen = String(getSetting(`ai_model:${f.key}`) || '').trim()
+      const effective = aiModelFor(f.key)
+      return { key: f.key, label: f.label, desc: f.desc, chosen, effective,
+        default: aiFeatureDefault(f.key), is_default: !chosen || chosen === aiFeatureDefault(f.key) }
+    }),
+  })
+})
+app.put('/api/ai/model-config', authRequired, async (req, res) => {
+  const b = req.body || {}
+  const key = String(b.key || '').trim()
+  if (!AI_FEATURES.some((f) => f.key === key)) return res.status(400).json({ error: `unknown feature: ${key}` })
+  const model = String(b.model || '').trim()
+  // Khaali bhejna = default par wapas. Aisa model jiski API key hi nahi lagi, save
+  // nahi hone dena — warna wo feature chunte hi fail hone lagta.
+  if (model && !availableModels().some((m) => m.id === model)) return res.status(400).json({ error: `model not available: ${model}` })
+  if (model) setSetting(`ai_model:${key}`, model); else deleteSetting(`ai_model:${key}`)
+  // Order Summary ki purani key ko saath rakho, taaki dono jagah ek hi baat rahe.
+  if (key === 'order_summary') { if (model) setSetting('order_summary_model', model); else deleteSetting('order_summary_model') }
+  await flush()
+  res.json({ key, chosen: model, effective: aiModelFor(key), default: aiFeatureDefault(key), is_default: !model })
 })
 
 // Order Summary ka prompt + model — panel se padho/badlo. `models` me wahi list jo
@@ -2719,7 +2802,7 @@ app.post('/api/leads/order-summary/:id/to-quote', authRequired, async (req, res)
   try {
     const summary = String(req.body?.summary || '').trim()
     if (!summary) return res.status(400).json({ error: 'No order summary to convert' })
-    const out = await chatJSON(OS_TO_QUOTE_SYSTEM, `ORDER SUMMARY:\n${summary}`, { tag: 'order-summary-to-quote', model: osModel() })
+    const out = await chatJSON(OS_TO_QUOTE_SYSTEM, `ORDER SUMMARY:\n${summary}`, { tag: 'order-summary-to-quote', model: aiModelFor('to_quote') })
     const quote = (out && typeof out === 'object') ? out : {}
     if (Array.isArray(quote.line_items) && !quote.line_items.length) delete quote.line_items   // khaali rows purane items na mitayein
 
@@ -2803,11 +2886,13 @@ app.post('/api/quick-replies/reorder', authRequired, async (req, res) => {
 app.post('/api/quick-replies/topic', authRequired, async (req, res) => {
   const from = String(req.body?.from ?? '').trim()
   const to = String(req.body?.to ?? '').trim()
-  if (!to) return res.status(400).json({ error: 'new topic name required' })
+  // Khaali `to` = topic hata do (replies Uncategorised me chali jayengi, mitengi nahi).
+  // Uske liye `from` batana zaroori hai, warna ek khaali box saare topics uda deta.
+  if (!to && !from) return res.status(400).json({ error: 'new topic name required' })
   try {
     const r = await dbQuery(
       `UPDATE app.quick_replies SET category=$2, updated_at=now()
-        WHERE active AND coalesce(category,'') = $1`, [from, to])
+        WHERE active AND coalesce(category,'') = $1`, [from, to || null])
     res.json({ ok: true, moved: r.rowCount })
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
@@ -2985,7 +3070,7 @@ app.post('/api/ai/translate-assist', authRequired, async (req, res) => {
  "replyNative": string              // replyEn translated into the customer's language; if the customer's language is English, return ""
 }`
   try {
-    const out = await chatJSON(sys, text.trim(), { tag: 'translate-assist' })
+    const out = await chatJSON(sys, text.trim(), { tag: 'translate-assist', model: aiModelFor('translate') })
     res.json(out)
   } catch (e) {
     res.status(e.status || 500).json({ error: e.message, code: e.code, hint: e.hint })
@@ -3004,7 +3089,7 @@ app.post('/api/ai/verify-translation', authRequired, async (req, res) => {
  "pairs": [ { "src": string, "en": string } ] // word-by-word (or short phrase) mapping: each source word/phrase → its English meaning, in order
 }`
   try {
-    const out = await chatJSON(sys, text.trim(), { tag: 'verify-translation' })
+    const out = await chatJSON(sys, text.trim(), { tag: 'verify-translation', model: aiModelFor('translate_verify') })
     res.json({ ok: true, literal: out.literal || '', pairs: Array.isArray(out.pairs) ? out.pairs : [] })
   } catch (e) {
     res.status(e.status || 500).json({ error: e.message, code: e.code, hint: e.hint })
@@ -3316,7 +3401,7 @@ GROUNDING RULE (critical — do not violate): Base your reply ONLY on what the c
 Be professional, helpful and concise. Use the full conversation only as background context.
 Respond with ONLY a JSON object: { "detectedLanguage": string, "reply": string }`
     const user = `${kb ? `Knowledge base (use if relevant):\n${kb}\n\n` : ''}Customer: ${conv.name} · Channel: ${conv.channel}\n\nFull conversation (BACKGROUND CONTEXT ONLY — do not copy its language):\n${msgs.map(fmtMsg).join('\n')}\n\n>>> UNANSWERED customer message(s) you must reply to (detect THEIR language, answer ALL of them):\n${targetText}`
-    const out = await chatJSON(sys, user, { tag: 'recommend-reply', model: REPLY_MODEL() })
+    const out = await chatJSON(sys, user, { tag: 'recommend-reply', model: aiModelFor('reply') })
     res.json({
       ok: true,
       pending: pendingMsgs.length > 0,
@@ -3512,7 +3597,7 @@ app.post('/api/ai/ask', authRequired, async (req, res) => {
   const hasFiles = Array.isArray(files) && files.length > 0
   if (!prompt.trim() && !hasFiles) return res.status(400).json({ error: 'prompt required' })
   // pick the model: requested one (if known) else the OpenAI default. embeddings/RAG always need OpenAI.
-  const chatModel = chatModels().some((m) => m.id === model) ? model : aiModels().chat
+  const chatModel = chatModels().some((m) => m.id === model) ? model : aiModelFor('assistant')
   const useAnthropic = providerOf(chatModel) === 'anthropic'
   if (useAnthropic && !anthropicConfigured()) return res.status(400).json({ error: 'Claude is not configured — set ANTHROPIC_API_KEY to use Claude models' })
   if (!useAnthropic && !aiConfigured()) return res.status(400).json({ error: 'OpenAI not configured — set OPENAI_API_KEY' })
@@ -3769,7 +3854,7 @@ app.post('/api/after-session/recommend/:id', authRequired, async (req, res) => {
   try {
     const t = await asTranscript(req.params.id)
     if (!t) return res.json({ recommended: {} })
-    const out = await chatJSON(`You are filling an end-of-session CRM record for Decoinks (custom apparel + DTF print shop). From the conversation, fill ALL these fields accurately. Scores (intent_score, purchase_probability, sentiment_score, complexity_score) are 0-100 integers. Respond ONLY JSON with exactly these keys:\n${AS_FIELDS_DOC}`, t, { tag: 'after-session' })
+    const out = await chatJSON(`You are filling an end-of-session CRM record for Decoinks (custom apparel + DTF print shop). From the conversation, fill ALL these fields accurately. Scores (intent_score, purchase_probability, sentiment_score, complexity_score) are 0-100 integers. Respond ONLY JSON with exactly these keys:\n${AS_FIELDS_DOC}`, t, { tag: 'after-session', model: aiModelFor('after_session') })
     res.json({ recommended: out })
   } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
@@ -3781,7 +3866,7 @@ app.post('/api/after-session/validate/:id', authRequired, async (req, res) => {
     const t = await asTranscript(req.params.id)
     const values = req.body?.values || {}
     const out = await chatJSON(`You validate an agent's end-of-session CRM entries against the actual conversation. For EACH field, decide if the agent's value is consistent with the chat. Respond ONLY JSON: an object where each key is the field name and the value is {"ok": boolean, "note": "short reason only if wrong, else ''"}. Be strict: if a value contradicts or is unsupported by the chat, ok=false.\nCONVERSATION:\n${t}`,
-      `Agent's entered values:\n${JSON.stringify(values)}`, { tag: 'after-session-validate' })
+      `Agent's entered values:\n${JSON.stringify(values)}`, { tag: 'after-session-validate', model: aiModelFor('after_session') })
     res.json({ verdicts: out })
   } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })

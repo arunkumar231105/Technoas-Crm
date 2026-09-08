@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Link } from 'react-router-dom'
 import { api, getToken } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
@@ -1314,8 +1315,6 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohSending, setOhSending] = useState(false)   // Order Summary — sending summary to chat
   const [ohFilledQuote, setOhFilledQuote] = useState(false)   // Order Summary — auto-filled the Quote form
   const [ohCfg, setOhCfg] = useState(null)            // { prompt, default_prompt, is_custom, model, models }
-  const [ohCfgOpen, setOhCfgOpen] = useState(false)   // prompt + model editor khula hai?
-  const [ohCfgSaving, setOhCfgSaving] = useState(false)
   const [ohConverting, setOhConverting] = useState(false)   // Convert to Quotation chal raha hai
   const [quoteOpen, setQuoteOpen] = useState(0)   // bump = Quote tab ka form khol do
   const [ohCount, setOhCount] = useState(0)           // is chat ki summary kitni baar generate hui
@@ -1369,27 +1368,16 @@ export default function LeadPanel({ conv, onClose }) {
     : null
 
   const ohCfgCid = useRef(null)
-  const ohSavedPrompt = useRef('')   // server par jo prompt hai (dirty check ke liye)
   useEffect(() => {
     if (tab !== 'orderhistory' || !cid) return
     if (ohCfgCid.current === cid) return          // isi chat ke liye pehle hi load ho chuka
     ohCfgCid.current = cid
     let live = true
     api.get(`/api/order-summary/config?cid=${encodeURIComponent(cid)}`)
-      .then((r) => { if (live) { setOhCfg(r); ohSavedPrompt.current = r?.prompt || ''; setOhCount(Number(r?.count) || 0) } })
+      .then((r) => { if (live) { setOhCfg(r); setOhCount(Number(r?.count) || 0) } })
       .catch(() => { /* defaults chalte rahenge */ })
     return () => { live = false }
   }, [tab, cid])   // eslint-disable-line react-hooks/exhaustive-deps
-
-  const saveOhCfg = async (patch) => {
-    setOhCfgSaving(true)
-    try {
-      const r = await api.put('/api/order-summary/config', patch)
-      setOhCfg((c) => ({ ...(c || {}), ...r }))
-      ohSavedPrompt.current = r?.prompt || ''
-      toast('Order Summary settings saved', 'success')
-    } catch (e) { toast(e.message || 'Could not save', 'error') } finally { setOhCfgSaving(false) }
-  }
 
   // ohx-<cid> me jo bhi rakha hai usme SIRF diye hue keys badlo — pehle poora object
   // overwrite hota tha, isliye ek cheez likhne par baaki ud jati thi.
@@ -1489,19 +1477,10 @@ export default function LeadPanel({ conv, onClose }) {
     if (!cid) return
     setOhBusy(true); setOhFilledQuote(false)
     try {
-      // Box me prompt badla hua hai to pehle SAVE karo — warna edit sirf is baar chalta
-      // aur refresh par gayab ho jata tha.
-      if (ohCfg?.prompt != null && ohCfg.prompt !== ohSavedPrompt.current) {
-        try {
-          const c = await api.put('/api/order-summary/config', { prompt: ohCfg.prompt })
-          setOhCfg((x) => ({ ...(x || {}), ...c })); ohSavedPrompt.current = c?.prompt || ''
-        } catch { /* save na ho to bhi is baar wahi prompt use hoga */ }
-      }
-      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}`, {
-        prompt: ohPrompt,
-        ...(ohCfg?.prompt ? { system: ohCfg.prompt } : {}),
-        ...(ohCfg?.model ? { model: ohCfg.model } : {}),
-      })
+      // Prompt aur model server par settings me hain — yahan sirf is run ki extra
+      // instruction jati hai. Pehle panel apni copy bhejta tha, jo Settings me kiye
+      // gaye badlav se chup-chaap purani ho sakti thi.
+      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}`, { prompt: ohPrompt })
       const s = r?.summary || ''
       const missing = Array.isArray(r?.quote_validation?.missing_quote_fields) ? r.quote_validation.missing_quote_fields : []
       setOhSummary(s)
@@ -1972,57 +1951,18 @@ export default function LeadPanel({ conv, onClose }) {
               </span>
             }>
             <div className="space-y-2">
-            {/* The prompt this summary is generated from, and which model runs it. */}
-            <div className="rounded-lg border border-slate-200 bg-slate-50/70">
-              <button onClick={() => setOhCfgOpen((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  &#9881; Prompt &amp; Model
-                  {ohCfg?.is_custom && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">custom</span>}
-                </span>
-                <span className="flex items-center gap-2">
-                  <span className="max-w-[180px] truncate text-[10px] font-semibold text-slate-500">{ohCfg?.model || 'loading…'}</span>
-                  <span className="text-[11px] text-slate-400">{ohCfgOpen ? '▲' : '▼'}</span>
-                </span>
-              </button>
-              {ohCfgOpen && (
-                <div className="space-y-2 border-t border-slate-200 p-3">
-                  <label className="block">
-                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Model</span>
-                    <select value={ohCfg?.model || ''} disabled={!ohCfg || ohCfgSaving}
-                      onChange={(e) => saveOhCfg({ model: e.target.value })}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50">
-                      {(ohCfg?.models || []).map((m) => (
-                        <option key={m.id} value={m.id}>{m.label || m.id} — {m.provider}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Line above the missing list</span>
-                    <input value={ohCfg?.missing_intro ?? ''} disabled={!ohCfg || ohCfgSaving}
-                      onChange={(e) => setOhCfg((c) => ({ ...(c || {}), missing_intro: e.target.value }))}
-                      onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== ohCfg?.default_missing_intro) saveOhCfg({ missing_intro: v }) }}
-                      placeholder="please send this"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Order Summary prompt</span>
-                    <textarea value={ohCfg?.prompt || ''} onChange={(e) => setOhCfg((c) => ({ ...(c || {}), prompt: e.target.value }))}
-                      rows={14} spellCheck={false}
-                      className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-[11px] leading-snug outline-none focus:border-brand-500" />
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => saveOhCfg({ prompt: ohCfg?.prompt || '' })} disabled={ohCfgSaving}
-                      className="rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
-                      {ohCfgSaving ? 'Saving…' : 'Save prompt'}
-                    </button>
-                    <button onClick={() => { setOhCfg((c) => ({ ...(c || {}), prompt: c?.default_prompt || '' })); saveOhCfg({ prompt: '' }) }}
-                      disabled={ohCfgSaving} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 disabled:opacity-50">
-                      Reset to default
-                    </button>
-                  </div>
-                </div>
-              )}
+            {/* Prompt aur model ab Settings me hain. Pehle yeh box har chat me khulta
+                tha aur agent chat ke beech system prompt edit kar raha hota tha; wo
+                poori CRM ki setting hai, is ek chat ki nahi. */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5">
+              <span className="text-[10.5px] text-slate-500">
+                Model <b className="text-slate-700">{ohCfg?.model || 'loading…'}</b>
+                {ohCfg?.is_custom && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">custom prompt</span>}
+              </span>
+              <span className="flex items-center gap-2.5">
+                <Link to="/settings?tab=ordersummary" className="text-[11px] font-semibold text-brand-600 hover:underline">Edit prompt</Link>
+                <Link to="/settings?tab=models" className="text-[11px] font-semibold text-brand-600 hover:underline">Change model</Link>
+              </span>
             </div>
               <textarea value={ohPrompt} onChange={(e) => setOhPrompt(e.target.value)} rows={2}
                 placeholder="Optional extra instruction for this run (e.g. 'only pricing and payment')…"
