@@ -411,7 +411,13 @@ export default function Leads() {
     const lines = [cols.join(',')]
     for (const l of filtered) lines.push([leadNo(l._cid), fmtDateTime(l._firstTs), l.name, l._source, l._stage, l._status, `${l._score}/100`, l._value || '', l._product].map(esc).join(','))
     const blob = new Blob([lines.join('\n')], { type: 'text/csv' })
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `leads-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); URL.revokeObjectURL(a.href)
+    // revoke ko turant mat karo: click() download ko sirf shuru karta hai, aur URL
+    // usi waqt chhin lene par Firefox/Safari use beech me hi cancel kar dete hain.
+    const href = URL.createObjectURL(blob)
+    const a = document.createElement('a'); a.href = href
+    a.download = `leads-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(href), 5000)
     toast(`Exported ${filtered.length} leads`, 'success')
   }
 
