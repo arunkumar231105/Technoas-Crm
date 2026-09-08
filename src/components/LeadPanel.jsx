@@ -182,7 +182,7 @@ const OS_ROW_COLS = {
   apparel: [
     ['item_name', 'Item', 'text', 'min-w-[150px]'], ['brand_style', 'Style', 'text', 'w-[80px]'],
     ['color', 'Colour', 'text', 'w-[90px]'], ['size', 'Size', 'text', 'w-[64px]'],
-    ['print_location', 'Print', 'text', 'w-[90px]'],
+    ['print_location', 'Print', 'text', 'w-[90px]'],   // quote me alag column nahi — convert par item name me jud jata hai
   ],
   dtf: [
     ['artwork_no', 'Artwork #', 'text', 'min-w-[110px]'],
@@ -1407,13 +1407,12 @@ export default function LeadPanel({ conv, onClose }) {
   const OS_BLANK_ROW = { quote_type: 'apparel', item_type: 'garment', item_name: '', color: '', size: '', quantity: 1, unit_price: 0, amount: 0 }
   const osRows = () => (Array.isArray(ohStruct?.line_items) ? ohStruct.line_items : [])
   const setOsRows = (rows) => putStruct({ ...(ohStruct || {}), line_items: rows })
+  // Quote hamesha qty x rate se amount nikalta hai, isliye amount kabhi apne aap
+  // set nahi hota — wo dono se derive hota hai. Table wahi dikhati hai jo quote karega.
+  const osAmount = (r) => (Number(r?.quantity) || 0) * (Number(r?.unit_price) || 0)
   const setOsCell = (i, k, v) => {
     const rows = osRows().map((r, n) => (n === i ? { ...r, [k]: v } : r))
-    // qty ya rate badla to amount khud theek ho — agent ko calculator na kholna pade.
-    if (k === 'quantity' || k === 'unit_price') {
-      const q = Number(rows[i].quantity) || 0, u = Number(rows[i].unit_price) || 0
-      rows[i] = { ...rows[i], amount: q && u ? Number((q * u).toFixed(2)) : rows[i].amount }
-    }
+    rows[i] = { ...rows[i], amount: Number(osAmount(rows[i]).toFixed(2)) }
     setOsRows(rows)
   }
   const addOsRow = () => {
@@ -1435,6 +1434,15 @@ export default function LeadPanel({ conv, onClose }) {
       const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}/to-quote`, { summary: src })
       const q = (r?.quote && typeof r.quote === 'object') ? r.quote : null
       if (!q || !Object.keys(q).length) { toast('Nothing in the summary could be turned into order details', 'error'); return null }
+      // Kabhi-kabhi AI row ka amount deta hai par unit_price nahi. Quote sirf rate
+      // padhta hai, isliye wo paisa chup-chaap 0 ho jata tha — yahin se nikaal lo.
+      if (Array.isArray(q.line_items)) {
+        q.line_items = q.line_items.map((r) => {
+          const qty = Number(r.quantity) || 0, amt = Number(r.amount) || 0
+          const rate = Number(r.unit_price) || (qty && amt ? Number((amt / qty).toFixed(4)) : 0)
+          return { ...r, unit_price: rate, amount: Number((qty * rate).toFixed(2)) }
+        })
+      }
       putStruct(q)
       return q
     } catch (e) { toast(e?.message || 'Could not read the details out of the summary', 'error'); return null }
@@ -1458,7 +1466,12 @@ export default function LeadPanel({ conv, onClose }) {
         if (money.includes(k) && !Number(v)) continue
         q[k] = v
       }
-      const rows = osRows()
+      const rows = osRows().map((r) => {
+        const extra = [r.print_method, r.print_location].map((x) => String(x || '').trim()).filter(Boolean)
+        const name = String(r.item_name || '')
+        const add = extra.filter((x) => !name.toLowerCase().includes(x.toLowerCase()))
+        return add.length ? { ...r, item_name: (name ? name + ' - ' : '') + add.join(' ') } : r
+      })
       if (rows.length) q.line_items = rows                      // khaali rows purane items na mitayein
       const pre = await psLead.refreshPrefill(q)
       setOhFilledQuote(true); setQuoteOpen((n) => n + 1); setTab('quote')
@@ -2078,7 +2091,7 @@ export default function LeadPanel({ conv, onClose }) {
               Yeh (3) ka SOURCE hai. Jo yahan dikh raha hai wahi quotation me
               jayega — isliye khaali fields bhi dikhte hain, taaki agent bhar sake. */}
           <div style={{ display: osTab === 'details' ? undefined : 'none' }}>
-          <OsPane title="Order Details" hint="Pulled out of the summary. Correct anything here — the quotation is built from this table, not from the text."
+          <OsPane title="Order Details" hint="Pulled out of the summary. Correct anything here — the quotation is built from this table, not from the text. Amount is worked out from Qty x Rate; Print is folded into the item name."
             onNext={() => setOsTab('quote')} nextLabel="Quotation"
             right={ohSummary ? (
               <button onClick={() => extractStructured()} disabled={ohStructBusy || ohBusy}
@@ -2101,7 +2114,7 @@ export default function LeadPanel({ conv, onClose }) {
               const cols = OS_ROW_COLS[kind] || OS_ROW_COLS.apparel
               const cell = 'w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-[11.5px] text-slate-800 outline-none hover:border-slate-200 focus:border-brand-500 focus:bg-white'
               const qty = rows.reduce((n, r) => n + (Number(r.quantity) || 0), 0)
-              const goods = rows.reduce((n, r) => n + (Number(r.amount) || 0), 0)
+              const goods = rows.reduce((n, r) => n + osAmount(r), 0)
               return (
                 <div className="space-y-3">
                   {/* Line items */}
@@ -2119,7 +2132,7 @@ export default function LeadPanel({ conv, onClose }) {
                             {cols.map((c) => <th key={c[0]} className="px-1.5 py-1.5 font-bold">{c[1]}</th>)}
                             <th className="w-[56px] px-1.5 py-1.5 text-right font-bold">Qty</th>
                             <th className="w-[76px] px-1.5 py-1.5 text-right font-bold">Rate</th>
-                            <th className="w-[84px] px-1.5 py-1.5 text-right font-bold">Amount</th>
+                            <th className="w-[84px] px-1.5 py-1.5 text-right font-bold" title="Quote works this out from Qty x Rate">Amount</th>
                             <th className="w-6" />
                           </tr>
                         </thead>
@@ -2146,10 +2159,8 @@ export default function LeadPanel({ conv, onClose }) {
                                   onChange={(e) => setOsCell(i, 'unit_price', e.target.value === '' ? '' : Number(e.target.value))}
                                   className={cell + ' text-right tabular-nums'} />
                               </td>
-                              <td className="px-1 py-0.5">
-                                <input value={r.amount ?? ''} type="number" min="0" step="0.01"
-                                  onChange={(e) => setOsCell(i, 'amount', e.target.value === '' ? '' : Number(e.target.value))}
-                                  className={cell + ' text-right font-semibold tabular-nums'} />
+                              <td className="px-1.5 py-1.5 text-right text-[11.5px] font-semibold tabular-nums text-slate-700">
+                                {osMoney(osAmount(r))}
                               </td>
                               <td className="px-0.5 py-0.5 text-center">
                                 <button onClick={() => delOsRow(i)} title="Remove this row"
