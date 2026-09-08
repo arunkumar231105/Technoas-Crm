@@ -1278,6 +1278,16 @@ export default function LeadPanel({ conv, onClose }) {
     setArtSeed(null)          // pichhli chat ka dragged artwork nayi chat me na jaye
   }, [cid])
   // Order Summary ka prompt + model (settings me saved) — tab khulte hi load.
+  // Printshop ke forms me agent ka un-saved kaam hota hai. Tab badalne par ye components
+  // unmount ho jate the aur wo kaam ud jata tha — ab jo tab ek baar khul gaya wo mounted
+  // rehta hai, bas chhup jata hai. Chat badalne par sab reset ho jate hain.
+  const [seenTabs, setSeenTabs] = useState(() => new Set())
+  useEffect(() => { setSeenTabs((v) => v.has(tab) ? v : new Set(v).add(tab)) }, [tab])
+  useEffect(() => { setSeenTabs(new Set()) }, [cid])
+  const keepMounted = (id, node) => seenTabs.has(id)
+    ? <div key={id} style={tab === id ? undefined : { display: 'none' }}>{node}</div>
+    : null
+
   const ohCfgCid = useRef(null)
   const ohSavedPrompt = useRef('')   // server par jo prompt hai (dirty check ke liye)
   useEffect(() => {
@@ -1775,7 +1785,7 @@ export default function LeadPanel({ conv, onClose }) {
             its own grid of the same fields above it — two forms for one customer,
             which is what let them disagree. What the chat and the AI captured
             still arrives here, as the values this form opens with. */}
-        {tab === 'customer' && (
+        {keepMounted('customer',
           <PrintshopCustomerTab conversationId={cid} lead={psLead} notify={toast}
             onGoToQuote={() => setTab('quote')} />
         )}
@@ -2007,7 +2017,7 @@ export default function LeadPanel({ conv, onClose }) {
             minting QT-2026-NNNN while Printshop's book runs Q-2026-NNNN). What
             the chat and the AI captured still arrives here, as the values this
             form opens with. */}
-        {tab === 'quote' && (
+        {keepMounted('quote',
           <PrintshopQuoteTab conversationId={cid} lead={psLead} notify={toast} openCompose={quoteOpen}
             onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
         )}
@@ -2017,7 +2027,7 @@ export default function LeadPanel({ conv, onClose }) {
             everything already filled in, and Printshop keeps at most one invoice
             per quotation — so pressing Convert twice corrects the draft rather
             than raising a second bill. */}
-        {tab === 'invoice' && (
+        {keepMounted('invoice',
           <PrintshopInvoiceTab conversationId={cid} lead={psLead} notify={toast}
             onGoToCustomer={() => setTab('customer')} onGoToQuote={() => setTab('quote')}
             onGoToOrder={() => setTab('order')} />
@@ -2034,7 +2044,7 @@ export default function LeadPanel({ conv, onClose }) {
         {/* Payment: each invoice's own Printshop pay link — one link per invoice,
             the same URL the customer pays on. Made when the invoice is sent, and
             copyable / sendable to the chat from here. */}
-        {tab === 'payment' && (
+        {keepMounted('payment',
           <PrintshopPaymentTab conversationId={cid} lead={psLead} notify={toast}
             onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
         )}
@@ -2043,7 +2053,7 @@ export default function LeadPanel({ conv, onClose }) {
             artwork is captured, which the quote and invoice deliberately skip.
             Convert an invoice to a sales order (or start one), upload the
             artwork, review the order, and send it to the chat. */}
-        {tab === 'order' && (
+        {keepMounted('order',
           <PrintshopSalesOrderTab conversationId={cid} lead={psLead} notify={toast} artworkSeed={artSeed}
             onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
         )}

@@ -14,6 +14,14 @@ import { ORDER_SUMMARY_SYSTEM } from './order-summary-prompt.js'
 // Model used for AI-generated customer replies. Groq (fast+cheap) if configured, else gpt-5.5.
 // Chat ki AI reply suggestions. Override with REPLY_MODEL in server/.env.
 const REPLY_MODEL = () => process.env.REPLY_MODEL || 'gpt-5.5'
+// Plain t-shirt orders ke liye shop ka default style. Sirf tab lagta hai jab summary me
+// koi khaas style/brand na maanga gaya ho — agent form me badal sakta hai.
+// Settings me `default_apparel_style` se badlo, khaali karne par default band.
+const DEFAULT_APPAREL_STYLE = () => {
+  const v = getSetting('default_apparel_style')
+  return v === undefined ? 'DG001' : String(v || '').trim()
+}
+
 // Order Summary sirf OpenAI gpt-5.5 par (ORDER_SUMMARY_MODEL env se badla ja sakta hai).
 const ORDER_SUMMARY_MODEL = () => process.env.ORDER_SUMMARY_MODEL || 'gpt-5.5'
 // Sirf un providers ke models jinki API key sach me lagi hui hai — warna dropdown me
@@ -2709,6 +2717,25 @@ app.post('/api/leads/order-summary/:id/to-quote', authRequired, async (req, res)
     const out = await chatJSON(OS_TO_QUOTE_SYSTEM, `ORDER SUMMARY:\n${summary}`, { tag: 'order-summary-to-quote', model: osModel() })
     const quote = (out && typeof out === 'object') ? out : {}
     if (Array.isArray(quote.line_items) && !quote.line_items.length) delete quote.line_items   // khaali rows purane items na mitayein
+
+    // Apparel rows jinme koi style nahi bataya gaya — shop ka default style laga do,
+    // catalog se asli naam/brand ke saath. Jinme style pehle se hai unhe haath nahi lagate.
+    const sku = DEFAULT_APPAREL_STYLE()
+    const blank = (v) => !String(v ?? '').trim()
+    const needy = sku && Array.isArray(quote.line_items)
+      ? quote.line_items.filter((r) => r.quote_type === 'apparel' && blank(r.style_code) && blank(r.brand_style))
+      : []
+    if (needy.length) {
+      try {
+        const st = (await listStyles({ search: sku, limit: 5 })).find((x) => String(x.sku).toUpperCase() === sku.toUpperCase())
+        if (st) for (const r of needy) {
+          r.style_code = st.sku
+          r.brand_style = st.brand || r.brand_style
+          // Sirf tab naam badlo jab AI ne generic likha ho — uski specific baat mat mitao.
+          if (blank(r.item_name) || /^(adult |youth |custom |printed )*t-?shirts?$/i.test(String(r.item_name).trim())) r.item_name = st.name
+        }
+      } catch (e) { console.warn('[to-quote] default style lookup:', e.message) }
+    }
     res.json({ quote })
   } catch (e) { res.status(e.status || 500).json({ error: e.message, hint: e.hint }) }
 })
