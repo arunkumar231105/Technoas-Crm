@@ -1,0 +1,21 @@
+# Publishes the Printshop bridge to a host-local port so the HOST nginx
+# (/etc/nginx/conf.d/decoinkssuite-domains.conf) can route lms.decoinkssuite.com
+# /api/printshop/ straight to it. This lives OUTSIDE the app's own nginx.conf /
+# index.js — which the "Decoinks Deploy" regeneration keeps rewriting and which
+# kept dropping the /api/printshop route, taking every lead-panel tab down with
+# "Printshop is not reachable / Not found". Compose auto-merges this override, so
+# it survives redeploys; the deploy bot does not touch this file.
+services:
+  printshop_bridge:
+    ports:
+      - "127.0.0.1:8195:3005"
+
+  # The lead panel's Printshop tabs need nginx to route /api/printshop/ to the
+  # bridge. That route has been lost more than once when the deploy tooling
+  # rewrote nginx.conf, and every tab then reads "Printshop is not reachable /
+  # Not found". nginx runs everything in /docker-entrypoint.d/ before it starts,
+  # so this puts the route back on every start if the image is missing it. This
+  # file is outside what the deploy bot rewrites, so the guard itself survives.
+  frontend:
+    volumes:
+      - ./nginx-ensure-printshop-route.sh:/docker-entrypoint.d/40-ensure-printshop-route.sh:ro
