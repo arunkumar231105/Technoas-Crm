@@ -208,9 +208,14 @@ export function PrintshopInvoiceForm({
     const missing = apparelItems.filter((i) => i.styleId && !i.availableColors)
     if (!missing.length) return
     let cancelled = false
+    // Ek hi style ki kai rows pehle utni hi ALAG requests bhejti thi (10 rows = 10 same
+    // calls ek saath), jo browser ke 6-connection budget ko kha kar poora panel atka
+    // deti thi. Ab ek style = ek request; sab rows wahi promise share karti hain.
+    const inFlight = {}
+    const styleOnce = (id) => (inFlight[id] ||= printshop.catalog.get(id))
     Promise.all(missing.map(async (item) => {
       try {
-        const style = await printshop.catalog.get(item.styleId)
+        const style = await styleOnce(item.styleId)
         const color = style.colors?.find((v) => v.style_color_id === item.colorId)
         const size = style.sizes?.find((v) => v.style_size_id === item.sizeId)
         const variant = style.variants?.find((v) => v.style_color_id === item.colorId && v.style_size_id === item.sizeId)
