@@ -24,6 +24,12 @@ services:
     environment:
       SSO_SHARED_SECRET: ${SSO_SHARED_SECRET:-2f9dfffba53a1a44607b3091b81255df2c80773a264de3743cdf6405533c1cdf}
       PRINTSHOP_BRIDGE_PORT: "3005"
+    # Published on the host so the HOST nginx (lms.decoinkssuite.com
+    # /api/printshop/) reaches it. MUST live in this main file, not an override:
+    # the deploy runs `docker compose -f docker-compose.yml up`, which ignores
+    # docker-compose.override.yml, so a port there is dropped on redeploy → 502.
+    ports:
+      - "127.0.0.1:8195:3005"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped

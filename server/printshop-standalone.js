@@ -18,7 +18,7 @@
 import express from 'express'
 import cors from 'cors'
 import jwt from 'jsonwebtoken'
-import { printshopRoutes } from './printshop.js'
+import { printshopRoutes } from './printshop.bridge.js'
 
 const JWT_SECRET = process.env.JWT_SECRET || 'technocas-dev-secret-change-in-prod'
 const PORT = Number(process.env.PRINTSHOP_BRIDGE_PORT || 3005)
