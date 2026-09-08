@@ -1575,7 +1575,7 @@ export default function Dashboard() {
             </nav>
 
             <div className="nice-scroll flex-1 overflow-y-auto px-5 py-4">
-              {aiTab === 'instant' && <InstantRepliesTab onSendReply={(text) => sendMessage(text, 'reply')} conv={conv} />}
+              {aiTab === 'instant' && <InstantRepliesTab onSendReply={(text) => sendMessage(text, 'reply')} onSendImage={sendAssetImage} conv={conv} />}
               {aiTab === 'responses' && <ResponsesTab onSendReply={(text) => sendMessage(text, 'reply')} onSendImage={sendAssetImage} conv={conv} reply={aiReply.text} setReply={(t) => setAiReply((s) => ({ ...s, text: t }))} info={aiReply.info} loading={aiReply.loading} onGenerate={genAiReply} />}
               {aiTab === 'translate' && <TranslationTab onSendReply={(text) => sendMessage(text, 'reply')} incoming={incomingList} />}
               {aiTab === 'summary' && <SummaryTab conv={conv} msgCount={messages.length} />}
@@ -1996,7 +1996,7 @@ const ALL_TOPIC = ' all'   // "All" tab ka internal key (kabhi topic ka naam nah
 // AI Supervisor ka panel: instant replies sirf DIKHATA aur BHEJTA hai.
 // Add/edit/delete/topics/drag ab Settings > Instant Replies me hain - ek hi cheez
 // do jagah se badalna, aur chat ke beech me settings ka kaam, dono hat gaye.
-function InstantRepliesTab({ onSendReply, conv }) {
+function InstantRepliesTab({ onSendReply, onSendImage, conv }) {
   const toast = useToast()
   const [replies, setReplies] = useState([])
   const [loading, setLoading] = useState(true)
@@ -2019,13 +2019,25 @@ function InstantRepliesTab({ onSendReply, conv }) {
   const shown = topic === ALL_TOPIC ? replies : replies.filter((q) => (q.category || '') === topic)
 
   const toggle = (id) => setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
-  const sendOne = (q) => { onSendReply(fillReply(q.body, conv)); toast('Sent to chat', 'success') }
+
+  // Ek reply bhejna. Link message ke aakhir me jud jata hai; picture ho to wahi
+  // message uski caption ban jaata hai, taaki customer ko do alag cheezein na milein.
+  const sendReply = async (q) => {
+    const text = [fillReply(q.body, conv), q.link_url].filter(Boolean).join(String.fromCharCode(10, 10))
+    if (!q.has_image) return onSendReply(text)
+    const img = await api.get(`/api/quick-replies/${q.id}/image-data`)
+    return onSendImage(img.dataUrl, img.name, text)
+  }
+  const sendOne = async (q) => {
+    try { await sendReply(q); toast('Sent to chat', 'success') }
+    catch (e) { toast(e.message || 'Send failed', 'error') }
+  }
   const sendSelected = async () => {
     const picks = replies.filter((q) => sel.has(q.id))
     if (!picks.length || sending) return
     setSending(true)
     try {
-      for (const q of picks) { await onSendReply(fillReply(q.body, conv)) }
+      for (const q of picks) { await sendReply(q) }
       toast(`${picks.length} ${picks.length === 1 ? 'reply' : 'replies'} sent`, 'success')
       setSel(new Set())
     } catch (e) { toast(e.message || 'Send failed', 'error') } finally { setSending(false) }
@@ -2074,6 +2086,20 @@ function InstantRepliesTab({ onSendReply, conv }) {
               <input type="checkbox" checked={on} onChange={() => toggle(q.id)} className="mt-1 h-3.5 w-3.5 shrink-0 accent-brand-600" />
               <p className="flex-1 whitespace-pre-wrap text-[13px] leading-snug text-slate-800">{q.body}</p>
             </label>
+            {(q.has_image || q.link_url) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 pl-6">
+                {q.has_image && (
+                  <img src={`/api/quick-replies/${q.id}/image?t=${encodeURIComponent(getToken() || '')}`}
+                    alt={q.image_name || 'attachment'} className="h-14 w-14 rounded-md border border-slate-200 object-cover" />
+                )}
+                {q.link_url && (
+                  <a href={q.link_url} target="_blank" rel="noopener noreferrer"
+                    className="max-w-[220px] truncate rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-600 hover:bg-slate-200">
+                    🔗 {q.link_url}
+                  </a>
+                )}
+              </div>
+            )}
             <div className="mt-2 flex items-center gap-2 pl-6">
               <button onClick={() => sendOne(q)} className="rounded-md bg-brand-600 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-700">Send to Chat</button>
               {topic === ALL_TOPIC && q.category && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">{q.category}</span>}

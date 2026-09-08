@@ -2841,29 +2841,86 @@ const QR_SUGGEST_SQL = `
   ORDER BY count(*) DESC LIMIT $1`
 const shortLabel = (s) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > 40 ? t.slice(0, 40) + '…' : t }
 
+// Instant reply ke saath ek picture aur ek link ja sakta hai. Picture DB me hi
+// rehta hai (chhoti, baar-baar bhejne wali cheezein: size chart, price list, QR) —
+// wo kisi ek customer ki file nahi hai, isliye customer_artwork me nahi jaati.
+const QR_IMAGE_MAX = 5 * 1024 * 1024
+/** data: URL -> { data, type, name }. Khaali/na-hone par sab null (= image hata do). */
+function qrImage(b) {
+  const url = String(b?.image || '')
+  if (!url.trim()) return { data: null, type: null, name: null }
+  const m = /^data:([^;]+);base64,(.*)$/s.exec(url)
+  if (!m) { const e = new Error('image must be a data: URL'); e.status = 400; throw e }
+  if (!m[1].startsWith('image/')) { const e = new Error('only images can be attached'); e.status = 400; throw e }
+  const buf = Buffer.from(m[2], 'base64')
+  if (buf.length > QR_IMAGE_MAX) { const e = new Error('image is over 5MB'); e.status = 400; throw e }
+  return { data: buf, type: m[1], name: String(b.image_name || 'attachment').slice(0, 120) }
+}
+/** Sirf http/https link. javascript: jaisa kuch customer ko bhejne layak nahi. */
+function qrLink(v) {
+  const t = String(v ?? '').trim()
+  if (!t) return null
+  if (!/^https?:\/\//i.test(t)) { const e = new Error('link must start with http:// or https://'); e.status = 400; throw e }
+  return t.slice(0, 2000)
+}
+// Instant reply ki picture. authImg isliye ki <img> Authorization header nahi bhej sakta.
+app.get('/api/quick-replies/:id/image', authImg, async (req, res) => {
+  try {
+    const r = (await dbQuery(`SELECT image_data, image_type, image_name FROM app.quick_replies WHERE id=$1 AND active`, [req.params.id])).rows[0]
+    if (!r?.image_data) return res.status(404).json({ error: 'no image' })
+    res.set('Content-Type', r.image_type || 'image/png')
+    res.set('Content-Disposition', `inline; filename="${String(r.image_name || 'image').replace(/[^\w.-]+/g, '_')}"`)
+    res.set('Cache-Control', 'private, max-age=300')
+    res.send(r.image_data)
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+// Bhejte waqt panel ko bytes chahiye (send-file base64 leta hai). Alag endpoint,
+// taaki list response me har reply ke saath image na aaye.
+app.get('/api/quick-replies/:id/image-data', authRequired, async (req, res) => {
+  try {
+    const r = (await dbQuery(`SELECT image_data, image_type, image_name FROM app.quick_replies WHERE id=$1 AND active`, [req.params.id])).rows[0]
+    if (!r?.image_data) return res.status(404).json({ error: 'no image' })
+    res.json({ name: r.image_name || 'image', type: r.image_type || 'image/png',
+      dataUrl: `data:${r.image_type || 'image/png'};base64,${r.image_data.toString('base64')}` })
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
 app.get('/api/quick-replies', authRequired, async (req, res) => {
-  try { res.json({ replies: (await dbQuery(`SELECT id,label,body,category,sort,usage_count,source FROM app.quick_replies WHERE active ORDER BY sort ASC, usage_count DESC, created_at ASC`)).rows }) }
+  try { res.json({ replies: (await dbQuery(`SELECT id,label,body,category,sort,usage_count,source,link_url,image_name,image_type,(image_data IS NOT NULL) AS has_image FROM app.quick_replies WHERE active ORDER BY sort ASC, usage_count DESC, created_at ASC`)).rows }) }
   catch (e) { res.status(500).json({ error: e.message }) }
 })
 app.post('/api/quick-replies', authRequired, async (req, res) => {
   try {
     const b = req.body || {}
     if (!b.body || !String(b.body).trim()) return res.status(400).json({ error: 'body required' })
-    const r = (await dbQuery(`INSERT INTO app.quick_replies (label,body,category,source,created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id,label,body,category,sort,usage_count,source`,
-      [b.label || shortLabel(b.body), String(b.body).trim(), b.category || null, b.source || 'manual', agentName(req)])).rows[0]
+    const img = qrImage(b)
+    const r = (await dbQuery(`INSERT INTO app.quick_replies (label,body,category,source,created_by,link_url,image_data,image_type,image_name)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,label,body,category,sort,usage_count,source,link_url,image_name,image_type,(image_data IS NOT NULL) AS has_image`,
+      [b.label || shortLabel(b.body), String(b.body).trim(), b.category || null, b.source || 'manual', agentName(req),
+        qrLink(b.link_url), img.data, img.type, img.name])).rows[0]
     res.json(r)
-  } catch (e) { res.status(500).json({ error: e.message }) }
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
 app.patch('/api/quick-replies/:id', authRequired, async (req, res) => {
   try {
     const b = req.body || {}
+    // link_url aur image sirf tab chhuo jab request me aaye hon. Khaali string
+    // bhejna = hata do (COALESCE se yeh farq nahi ho pata, isliye alag flag).
+    const setLink = b.link_url !== undefined
+    const setImg = b.image !== undefined
+    const img = setImg ? qrImage(b) : { data: null, type: null, name: null }
     const r = (await dbQuery(`UPDATE app.quick_replies SET
-      label=COALESCE($2,label), body=COALESCE($3,body), category=COALESCE($4,category), sort=COALESCE($5,sort), updated_at=now()
-      WHERE id=$1 RETURNING id,label,body,category,sort,usage_count,source`,
-      [req.params.id, b.label ?? null, b.body != null ? String(b.body).trim() : null, b.category ?? null, b.sort ?? null])).rows[0]
+      label=COALESCE($2,label), body=COALESCE($3,body), category=COALESCE($4,category), sort=COALESCE($5,sort),
+      link_url = CASE WHEN $6 THEN $7 ELSE link_url END,
+      image_data = CASE WHEN $8 THEN $9 ELSE image_data END,
+      image_type = CASE WHEN $8 THEN $10 ELSE image_type END,
+      image_name = CASE WHEN $8 THEN $11 ELSE image_name END,
+      updated_at=now()
+      WHERE id=$1 RETURNING id,label,body,category,sort,usage_count,source,link_url,image_name,image_type,(image_data IS NOT NULL) AS has_image`,
+      [req.params.id, b.label ?? null, b.body != null ? String(b.body).trim() : null, b.category ?? null, b.sort ?? null,
+        setLink, qrLink(b.link_url), setImg, img.data, img.type, img.name])).rows[0]
     if (!r) return res.status(404).json({ error: 'not found' })
     res.json(r)
-  } catch (e) { res.status(500).json({ error: e.message }) }
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
 // Drag-drop ke baad naya order (aur topic, agar reply doosre topic me chhoda gaya)
 // ek hi query me save — har reply ke liye alag PATCH nahi.
@@ -2912,11 +2969,11 @@ app.post('/api/quick-replies/suggest', authRequired, async (req, res) => {
 app.post('/api/quick-replies/seed', authRequired, async (req, res) => {
   try {
     const have = +(await dbQuery(`SELECT count(*) c FROM app.quick_replies WHERE active`)).rows[0].c
-    if (have > 0) return res.json({ seeded: 0, replies: (await dbQuery(`SELECT id,label,body,category,sort,usage_count,source FROM app.quick_replies WHERE active ORDER BY sort,usage_count DESC`)).rows })
+    if (have > 0) return res.json({ seeded: 0, replies: (await dbQuery(`SELECT id,label,body,category,sort,usage_count,source,link_url,image_name,image_type,(image_data IS NOT NULL) AS has_image FROM app.quick_replies WHERE active ORDER BY sort,usage_count DESC`)).rows })
     const cands = (await dbQuery(QR_SUGGEST_SQL, [5])).rows
     let i = 0
     for (const c of cands) { await dbQuery(`INSERT INTO app.quick_replies (label,body,source,sort,created_by) VALUES ($1,$2,'suggested',$3,$4)`, [shortLabel(c.body), c.body, i, agentName(req)]); i++ }
-    res.json({ seeded: cands.length, replies: (await dbQuery(`SELECT id,label,body,category,sort,usage_count,source FROM app.quick_replies WHERE active ORDER BY sort,usage_count DESC`)).rows })
+    res.json({ seeded: cands.length, replies: (await dbQuery(`SELECT id,label,body,category,sort,usage_count,source,link_url,image_name,image_type,(image_data IS NOT NULL) AS has_image FROM app.quick_replies WHERE active ORDER BY sort,usage_count DESC`)).rows })
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 

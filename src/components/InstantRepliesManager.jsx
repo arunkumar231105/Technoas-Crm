@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../lib/api.js'
+import { api, getToken } from '../lib/api.js'
 import { useToast } from './ToastContext.jsx'
 
 /**
@@ -13,6 +13,46 @@ import { useToast } from './ToastContext.jsx'
 
 const ALL = ' all'   // "All" chip ka internal key — topic ka naam kabhi space se shuru nahi hota
 
+const MAX_IMAGE = 5 * 1024 * 1024
+/** <input type=file> se chuni image ko data: URL me padho (server usi shakal me leta hai). */
+const readImage = (file) => new Promise((resolve, reject) => {
+  if (!file) return resolve(null)
+  if (!file.type.startsWith('image/')) return reject(new Error('That is not an image'))
+  if (file.size > MAX_IMAGE) return reject(new Error('Image is over 5MB'))
+  const fr = new FileReader()
+  fr.onload = () => resolve({ dataUrl: String(fr.result), name: file.name })
+  fr.onerror = () => reject(new Error('Could not read the file'))
+  fr.readAsDataURL(file)
+})
+// Saved image ka src. `v` badalne par browser dobara laata hai — warna image
+// badalne ke baad purani hi dikhti rehti thi (URL wahi rehta hai).
+const imgSrc = (id, v = 0) => `/api/quick-replies/${id}/image?v=${v}&t=${encodeURIComponent(getToken() || '')}`
+
+/** Reply ke saath judi picture + link — dono jagah ek jaise dikhein. */
+function Media({ q, bump, onRemove }) {
+  if (!q.has_image && !q.link_url) return null
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 pl-6">
+      {q.has_image && (
+        <span className="relative">
+          <img src={imgSrc(q.id, bump)} alt={q.image_name || 'attachment'}
+            className="h-14 w-14 rounded-md border border-slate-200 object-cover" />
+          {onRemove && (
+            <button onClick={onRemove} title="Remove the picture"
+              className="absolute -right-1.5 -top-1.5 grid h-4 w-4 place-items-center rounded-full bg-white text-[11px] leading-none text-slate-400 shadow ring-1 ring-slate-200 hover:text-rose-600">×</button>
+          )}
+        </span>
+      )}
+      {q.link_url && (
+        <a href={q.link_url} target="_blank" rel="noopener noreferrer"
+          className="max-w-[260px] truncate rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-600 hover:bg-slate-200">
+          🔗 {q.link_url}
+        </a>
+      )}
+    </div>
+  )
+}
+
 export default function InstantRepliesManager() {
   const toast = useToast()
   const [replies, setReplies] = useState([])
@@ -21,8 +61,13 @@ export default function InstantRepliesManager() {
   const [adding, setAdding] = useState(false)
   const [newText, setNewText] = useState('')
   const [newTopic, setNewTopic] = useState('')
+  const [newLink, setNewLink] = useState('')
+  const [newImg, setNewImg] = useState(null)      // { dataUrl, name } — abhi upload nahi hui
   const [editId, setEditId] = useState(null)
   const [editText, setEditText] = useState('')
+  const [editLink, setEditLink] = useState('')
+  const [editImg, setEditImg] = useState(undefined)   // undefined = chhui nahi, null = hata do
+  const [bump, setBump] = useState(0)             // image badalne par <img> ko dobara laane ke liye
   const [sugs, setSugs] = useState(null)
   const [sugBusy, setSugBusy] = useState(false)
   const dragId = useRef(null)
@@ -108,16 +153,30 @@ export default function InstantRepliesManager() {
     if (!newText.trim()) return
     const cat = (newTopic || (topic === ALL ? '' : topic) || '').trim()
     try {
-      const r = await api.post('/api/quick-replies', { body: newText.trim(), category: cat || null })
-      setReplies((x) => [...x, r]); setNewText(''); setNewTopic(''); setAdding(false)
+      const r = await api.post('/api/quick-replies', {
+        body: newText.trim(), category: cat || null,
+        link_url: newLink.trim() || undefined,
+        ...(newImg ? { image: newImg.dataUrl, image_name: newImg.name } : {}),
+      })
+      setReplies((x) => [...x, r])
+      setNewText(''); setNewTopic(''); setNewLink(''); setNewImg(null); setAdding(false)
       toast('Instant reply added', 'success')
     } catch (e) { toast(e.message, 'error') }
   }
   const saveEdit = async (id) => {
     try {
-      const r = await api.patch(`/api/quick-replies/${id}`, { body: editText, label: editText.slice(0, 40) })
-      setReplies((x) => x.map((q) => q.id === id ? r : q)); setEditId(null)
+      const r = await api.patch(`/api/quick-replies/${id}`, {
+        body: editText, label: editText.slice(0, 40), link_url: editLink.trim(),
+        // undefined = picture ko haath mat lagao; null/'' = hata do; data URL = badal do.
+        ...(editImg === undefined ? {} : { image: editImg ? editImg.dataUrl : '', image_name: editImg?.name }),
+      })
+      setReplies((x) => x.map((q) => q.id === id ? r : q))
+      setEditId(null); setEditImg(undefined); setBump((n) => n + 1)
     } catch (e) { toast(e.message, 'error') }
+  }
+  const startEdit = (q) => { setEditId(q.id); setEditText(q.body); setEditLink(q.link_url || ''); setEditImg(undefined) }
+  const pickImage = async (file, set) => {
+    try { set(await readImage(file)) } catch (e) { toast(e.message, 'error') }
   }
   const del = async (id) => {
     if (!window.confirm('Delete this instant reply?')) return
@@ -157,6 +216,7 @@ export default function InstantRepliesManager() {
           The canned replies your agents send from the AI Supervisor panel. Group them by topic,
           drag to reorder, and use <code className="rounded bg-slate-100 px-1">{'{name}'}</code> or{' '}
           <code className="rounded bg-slate-100 px-1">{'{first_name}'}</code> to personalise.
+          A reply can carry a picture and a link — the picture is sent as an image, the link is added to the message.
         </p>
         <button onClick={() => setAdding((a) => !a)}
           className="shrink-0 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700">
@@ -191,8 +251,25 @@ export default function InstantRepliesManager() {
           <textarea value={newText} onChange={(e) => setNewText(e.target.value)} rows={3}
             placeholder="Type a reply you send often… use {name} or {first_name} to personalise it"
             className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-2 text-[13px] outline-none focus:border-brand-500" />
+          <input value={newLink} onChange={(e) => setNewLink(e.target.value)}
+            placeholder="Link (optional) — https://…"
+            className="mt-1.5 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] outline-none focus:border-brand-500" />
+          <div className="mt-1.5 flex items-center gap-2">
+            <label className="cursor-pointer rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
+              🖼 {newImg ? 'Change picture' : 'Add picture'}
+              <input type="file" accept="image/*" className="hidden"
+                onChange={(e) => { pickImage(e.target.files?.[0], setNewImg); e.target.value = '' }} />
+            </label>
+            {newImg && (
+              <span className="flex items-center gap-1.5">
+                <img src={newImg.dataUrl} alt="" className="h-9 w-9 rounded border border-slate-200 object-cover" />
+                <span className="max-w-[140px] truncate text-[11px] text-slate-500">{newImg.name}</span>
+                <button onClick={() => setNewImg(null)} className="text-[11px] font-semibold text-slate-400 hover:text-rose-600">Remove</button>
+              </span>
+            )}
+          </div>
           <div className="mt-1.5 flex justify-end gap-2">
-            <button onClick={() => { setAdding(false); setNewText(''); setNewTopic('') }} className="text-xs font-semibold text-slate-500">Cancel</button>
+            <button onClick={() => { setAdding(false); setNewText(''); setNewTopic(''); setNewLink(''); setNewImg(null) }} className="text-xs font-semibold text-slate-500">Cancel</button>
             <button onClick={save} className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-bold text-white">Save</button>
           </div>
         </div>
@@ -214,8 +291,26 @@ export default function InstantRepliesManager() {
                 <>
                   <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={3}
                     className="w-full resize-none rounded-lg border border-slate-200 px-2.5 py-2 text-[13px] outline-none focus:border-brand-500" />
+                  <input value={editLink} onChange={(e) => setEditLink(e.target.value)}
+                    placeholder="Link (optional) — https://…"
+                    className="mt-1.5 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] outline-none focus:border-brand-500" />
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <label className="cursor-pointer rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
+                      🖼 {(editImg === undefined ? q.has_image : !!editImg) ? 'Change picture' : 'Add picture'}
+                      <input type="file" accept="image/*" className="hidden"
+                        onChange={(e) => { pickImage(e.target.files?.[0], setEditImg); e.target.value = '' }} />
+                    </label>
+                    {/* Naya chuna hua, warna jo pehle se saved hai */}
+                    {editImg
+                      ? <img src={editImg.dataUrl} alt="" className="h-9 w-9 rounded border border-slate-200 object-cover" />
+                      : (editImg === undefined && q.has_image && <img src={imgSrc(q.id, bump)} alt="" className="h-9 w-9 rounded border border-slate-200 object-cover" />)}
+                    {(editImg || (editImg === undefined && q.has_image)) && (
+                      <button onClick={() => setEditImg(null)} className="text-[11px] font-semibold text-slate-400 hover:text-rose-600">Remove picture</button>
+                    )}
+                    {editImg === null && <span className="text-[11px] font-semibold text-rose-500">picture will be removed on save</span>}
+                  </div>
                   <div className="mt-1.5 flex justify-end gap-2">
-                    <button onClick={() => setEditId(null)} className="text-xs font-semibold text-slate-500">Cancel</button>
+                    <button onClick={() => { setEditId(null); setEditImg(undefined) }} className="text-xs font-semibold text-slate-500">Cancel</button>
                     <button onClick={() => saveEdit(q.id)} className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-bold text-white">Save</button>
                   </div>
                 </>
@@ -225,8 +320,9 @@ export default function InstantRepliesManager() {
                     <span className="mt-0.5 cursor-grab select-none text-slate-300" title="Drag to reorder, or drop onto a topic">⠿</span>
                     <p className="flex-1 whitespace-pre-wrap text-[13px] leading-snug text-slate-800">{q.body}</p>
                   </div>
+                  <Media q={q} bump={bump} />
                   <div className="mt-2 flex flex-wrap items-center gap-2 pl-6">
-                    <button onClick={() => { setEditId(q.id); setEditText(q.body) }}
+                    <button onClick={() => startEdit(q)}
                       className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">Edit</button>
                     <select value={q.category || ''} onChange={(e) => moveTo(q, e.target.value)}
                       title="Move to a topic"
