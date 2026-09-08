@@ -212,24 +212,39 @@ const OS_LONG_FIELDS = [
 ]
 const osMoney = (n) => (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-/** Ek numbered step ka header — Order Summary tab ke chaar hisse. */
-function OsStep({ n, title, hint, children, right }) {
+/* Order Summary tab ke chaar hisse — sub-tabs. Panel patla hai aur (2) ki table
+   lambi, isliye sab ek column me stack karne par (3) tak pahunchna scroll ka kaam
+   ban jata tha. Number ab tab bar me hai, pane ke andar nahi. */
+const OS_TABS = [
+  ['summary', 'Order Summary'],
+  ['details', 'Order Details'],
+  ['quote', 'Quotation'],
+  ['client', 'Client Summary'],
+]
+
+/** Ek sub-tab ka pane: header (title + hint + actions), content, aur agla step. */
+function OsPane({ title, hint, children, right, onNext, nextLabel }) {
   return (
     <section className="rounded-xl border border-slate-200 bg-white">
       <header className="flex items-start justify-between gap-3 border-b border-slate-100 px-3 py-2">
-        <div className="flex items-start gap-2">
-          <span className="mt-px grid h-5 w-5 shrink-0 place-items-center rounded-full bg-slate-800 text-[11px] font-bold text-white">{n}</span>
-          <div>
-            <h4 className="text-[12px] font-bold leading-tight text-slate-800">{title}</h4>
-            {hint && <p className="mt-0.5 text-[10.5px] leading-snug text-slate-400">{hint}</p>}
-          </div>
+        <div>
+          <h4 className="text-[12px] font-bold leading-tight text-slate-800">{title}</h4>
+          {hint && <p className="mt-0.5 text-[10.5px] leading-snug text-slate-400">{hint}</p>}
         </div>
         {right && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{right}</div>}
       </header>
       <div className="p-3">{children}</div>
+      {onNext && (
+        <footer className="flex justify-end border-t border-slate-100 px-3 py-2">
+          <button onClick={onNext} className="text-[11px] font-bold text-brand-600 hover:text-brand-700">
+            Next: {nextLabel} &#8594;
+          </button>
+        </footer>
+      )}
     </section>
   )
 }
+
 const tabOfKey = (k) => Object.keys(TAB_KEYS).find((t) => TAB_KEYS[t].includes(k)) || null
 const hasVal = (v) =>
   v != null && v !== '' && v !== false &&
@@ -1314,6 +1329,7 @@ export default function LeadPanel({ conv, onClose }) {
   // karta hai wahi quotation me jata hai.
   const [ohStruct, setOhStruct] = useState(null)
   const [ohStructBusy, setOhStructBusy] = useState(false)
+  const [osTab, setOsTab] = useState('summary')   // Order Summary ke andar ka sub-tab
 
   const cid = conv?.id
   const toast = useToast()
@@ -1335,6 +1351,7 @@ export default function LeadPanel({ conv, onClose }) {
     setOhMissing(Array.isArray(extra.missing) ? extra.missing : [])
     setOhMissSel(new Set())
     setOhStruct(extra.struct || null); setOhStructBusy(false)
+    setOsTab('summary')
     setOhShortEdit(false); setOhShortDraft('')
     setOhCount(0)
     setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false)
@@ -1910,61 +1927,29 @@ export default function LeadPanel({ conv, onClose }) {
             <h3 className="text-sm font-bold text-slate-800">Order Summary</h3>
             <p className="text-[11px] leading-snug text-slate-500">Four steps: AI reads the chat and writes the <b>summary</b> (1); the summary is broken into <b>editable order details</b> (2); those details fill the <b>quotation</b> (3); and a <b>short summary</b> goes to the customer (4).</p>
           </div>
-          {/* The prompt this summary is generated from, and which model runs it. */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70">
-            <button onClick={() => setOhCfgOpen((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                &#9881; Prompt &amp; Model
-                {ohCfg?.is_custom && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">custom</span>}
-              </span>
-              <span className="flex items-center gap-2">
-                <span className="max-w-[180px] truncate text-[10px] font-semibold text-slate-500">{ohCfg?.model || 'loading…'}</span>
-                <span className="text-[11px] text-slate-400">{ohCfgOpen ? '▲' : '▼'}</span>
-              </span>
-            </button>
-            {ohCfgOpen && (
-              <div className="space-y-2 border-t border-slate-200 p-3">
-                <label className="block">
-                  <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Model</span>
-                  <select value={ohCfg?.model || ''} disabled={!ohCfg || ohCfgSaving}
-                    onChange={(e) => saveOhCfg({ model: e.target.value })}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50">
-                    {(ohCfg?.models || []).map((m) => (
-                      <option key={m.id} value={m.id}>{m.label || m.id} — {m.provider}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Line above the missing list</span>
-                  <input value={ohCfg?.missing_intro ?? ''} disabled={!ohCfg || ohCfgSaving}
-                    onChange={(e) => setOhCfg((c) => ({ ...(c || {}), missing_intro: e.target.value }))}
-                    onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== ohCfg?.default_missing_intro) saveOhCfg({ missing_intro: v }) }}
-                    placeholder="please send this"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50" />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Order Summary prompt</span>
-                  <textarea value={ohCfg?.prompt || ''} onChange={(e) => setOhCfg((c) => ({ ...(c || {}), prompt: e.target.value }))}
-                    rows={14} spellCheck={false}
-                    className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-[11px] leading-snug outline-none focus:border-brand-500" />
-                </label>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => saveOhCfg({ prompt: ohCfg?.prompt || '' })} disabled={ohCfgSaving}
-                    className="rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
-                    {ohCfgSaving ? 'Saving…' : 'Save prompt'}
-                  </button>
-                  <button onClick={() => { setOhCfg((c) => ({ ...(c || {}), prompt: c?.default_prompt || '' })); saveOhCfg({ prompt: '' }) }}
-                    disabled={ohCfgSaving} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 disabled:opacity-50">
-                    Reset to default
-                  </button>
-                </div>
-              </div>
-            )}
+          {/* Sub-tabs. Tick = wo step ho chuka, taaki agent ko dikhe kahan tak pahuncha. */}
+          <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
+            {OS_TABS.map((t, i) => {
+              const done = { summary: !!ohSummary, details: !!ohStruct, quote: ohFilledQuote, client: !!ohShort }[t[0]]
+              const on = osTab === t[0]
+              return (
+                <button key={t[0]} onClick={() => setOsTab(t[0])}
+                  className={'flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ' +
+                    (on ? 'bg-white text-slate-800 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-700')}>
+                  <span className={'grid h-4 w-4 shrink-0 place-items-center rounded-full text-[9px] font-bold ' +
+                    (done ? 'bg-emerald-500 text-white' : on ? 'bg-slate-800 text-white' : 'bg-slate-300 text-white')}>
+                    {done ? '✓' : i + 1}
+                  </span>
+                  <span className="truncate">{t[1]}</span>
+                </button>
+              )
+            })}
           </div>
 
           {/* ─────────── 1. Generate the summary ─────────── */}
-          <OsStep n={1} title="Order Summary" hint="AI reads the whole chat and writes up the customer's latest order."
+          <div style={{ display: osTab === 'summary' ? undefined : 'none' }}>
+          <OsPane title="Order Summary" hint="AI reads the whole chat and writes up the customer's latest order."
+            onNext={() => setOsTab('details')} nextLabel="Order Details"
             right={
               <span title="How many times this chat's order summary has been generated"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-500">
@@ -1974,6 +1959,58 @@ export default function LeadPanel({ conv, onClose }) {
               </span>
             }>
             <div className="space-y-2">
+            {/* The prompt this summary is generated from, and which model runs it. */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70">
+              <button onClick={() => setOhCfgOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  &#9881; Prompt &amp; Model
+                  {ohCfg?.is_custom && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">custom</span>}
+                </span>
+                <span className="flex items-center gap-2">
+                  <span className="max-w-[180px] truncate text-[10px] font-semibold text-slate-500">{ohCfg?.model || 'loading…'}</span>
+                  <span className="text-[11px] text-slate-400">{ohCfgOpen ? '▲' : '▼'}</span>
+                </span>
+              </button>
+              {ohCfgOpen && (
+                <div className="space-y-2 border-t border-slate-200 p-3">
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Model</span>
+                    <select value={ohCfg?.model || ''} disabled={!ohCfg || ohCfgSaving}
+                      onChange={(e) => saveOhCfg({ model: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50">
+                      {(ohCfg?.models || []).map((m) => (
+                        <option key={m.id} value={m.id}>{m.label || m.id} — {m.provider}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Line above the missing list</span>
+                    <input value={ohCfg?.missing_intro ?? ''} disabled={!ohCfg || ohCfgSaving}
+                      onChange={(e) => setOhCfg((c) => ({ ...(c || {}), missing_intro: e.target.value }))}
+                      onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== ohCfg?.default_missing_intro) saveOhCfg({ missing_intro: v }) }}
+                      placeholder="please send this"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px] outline-none focus:border-brand-500 disabled:opacity-50" />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-400">Order Summary prompt</span>
+                    <textarea value={ohCfg?.prompt || ''} onChange={(e) => setOhCfg((c) => ({ ...(c || {}), prompt: e.target.value }))}
+                      rows={14} spellCheck={false}
+                      className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-[11px] leading-snug outline-none focus:border-brand-500" />
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button onClick={() => saveOhCfg({ prompt: ohCfg?.prompt || '' })} disabled={ohCfgSaving}
+                      className="rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
+                      {ohCfgSaving ? 'Saving…' : 'Save prompt'}
+                    </button>
+                    <button onClick={() => { setOhCfg((c) => ({ ...(c || {}), prompt: c?.default_prompt || '' })); saveOhCfg({ prompt: '' }) }}
+                      disabled={ohCfgSaving} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 disabled:opacity-50">
+                      Reset to default
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
               <textarea value={ohPrompt} onChange={(e) => setOhPrompt(e.target.value)} rows={2}
                 placeholder="Optional extra instruction for this run (e.g. 'only pricing and payment')…"
                 className="w-full resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] outline-none focus:border-brand-500" />
@@ -2034,12 +2071,15 @@ export default function LeadPanel({ conv, onClose }) {
 
               {!ohBusy && !ohSummary && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-8 text-center text-[12px] text-slate-400">No summary yet — click "Generate" above.</div>}
             </div>
-          </OsStep>
+          </OsPane>
+          </div>
 
           {/* ─────────── 2. Structured, editable order details ───────────
               Yeh (3) ka SOURCE hai. Jo yahan dikh raha hai wahi quotation me
               jayega — isliye khaali fields bhi dikhte hain, taaki agent bhar sake. */}
-          <OsStep n={2} title="Order Details" hint="Pulled out of the summary. Correct anything here — the quotation is built from this table, not from the text."
+          <div style={{ display: osTab === 'details' ? undefined : 'none' }}>
+          <OsPane title="Order Details" hint="Pulled out of the summary. Correct anything here — the quotation is built from this table, not from the text."
+            onNext={() => setOsTab('quote')} nextLabel="Quotation"
             right={ohSummary ? (
               <button onClick={() => extractStructured()} disabled={ohStructBusy || ohBusy}
                 className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
@@ -2223,10 +2263,13 @@ export default function LeadPanel({ conv, onClose }) {
                 )}
               </div>
             )}
-          </OsStep>
+          </OsPane>
+          </div>
 
           {/* ─────────── 3. Into the quotation ─────────── */}
-          <OsStep n={3} title="Convert to Quotation" hint="Fills the Quote form with exactly what step 2 shows — no second AI pass.">
+          <div style={{ display: osTab === 'quote' ? undefined : 'none' }}>
+          <OsPane title="Convert to Quotation" hint="Fills the Quote form with exactly what step 2 shows — no second AI pass."
+            onNext={() => setOsTab('client')} nextLabel="Client Summary">
             <div className="flex flex-wrap items-center gap-2">
               <button onClick={convertToQuotation} disabled={ohConverting || !ohStruct}
                 title={ohStruct ? 'Fill the Quote form from the details above' : 'Read the order details in step 2 first'}
@@ -2246,10 +2289,12 @@ export default function LeadPanel({ conv, onClose }) {
                 </button>
               </div>
             )}
-          </OsStep>
+          </OsPane>
+          </div>
 
           {/* ─────────── 4. Short summary for the customer ─────────── */}
-          <OsStep n={4} title="Short Summary — for the customer" hint="The short confirmation that actually goes into the chat."
+          <div style={{ display: osTab === 'client' ? undefined : 'none' }}>
+          <OsPane title="Short Summary — for the customer" hint="The short confirmation that actually goes into the chat."
             right={!ohShort ? null : (ohShortEdit ? (
               <>
                 <button onClick={() => setOhShortEdit(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
@@ -2271,7 +2316,8 @@ export default function LeadPanel({ conv, onClose }) {
               ? <textarea value={ohShortDraft} onChange={(e) => setOhShortDraft(e.target.value)} rows={10}
                   className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
               : <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-800">{ohShort}</p>)}
-          </OsStep>
+          </OsPane>
+          </div>
         </div>)}
 
         {tab === 'shipping' && (<div className="space-y-3">
