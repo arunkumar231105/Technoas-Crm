@@ -106,7 +106,33 @@ Artwork / Design:
 - [Personalization]
 - [Artwork allocation where known]
 
-Pricing: [Only prices actually agreed in the chat - unit price, shipping, rush, packaging, discount]
+Pricing:
+- Unit Price: [per piece, only if agreed]
+- Goods Total: [price of the goods ALONE, without shipping or any other charge]
+- Shipping: [amount, if any was quoted or agreed]
+- Rush: [amount, if any]
+- Packaging: [amount, if any]
+- Discount: [amount, if any]
+- Grand Total: [what the customer actually pays]
+
+Write each charge on its own line with its own number. NEVER write a combined figure
+like "$308 including shipping" - that number cannot be split later, and the quotation
+then falls back to an old shipping value and quotes the customer the wrong amount.
+If the chat says "$280 + $20 shipping", write Goods Total $280, Shipping $20,
+Grand Total $300. Leave a line out entirely when that charge was never discussed;
+do not write 0 for something that simply never came up.
+If the totals you were given do not add up, still list each part as stated and raise
+the mismatch as a blocking question - do not quietly pick one number.
+
+When the agreed figure ROLLS A CHARGE IN ("$308 including shipping"), you cannot invent
+the split - but do not drop it silently either. Write the line as
+"Shipping: included in Grand Total - amount not stated" and add it to
+missing_quote_fields so the agent settles it. If an amount for that charge WAS named
+earlier in the chat, even in a quote the customer later moved away from, write it as
+"Shipping: $20 quoted earlier; final $308 is inclusive - confirm" so the agent can see
+the number that was discussed instead of hunting through the chat for it.
+Earlier quotes the customer did NOT take never become the Grand Total; the last figure
+the customer accepted is the one that counts.
 
 Delivery / Shipping: [Street, City, State, ZIP, Country - whatever is confirmed]
 Contact: [Email / phone / WhatsApp, only if the customer gave them]

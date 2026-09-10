@@ -2788,6 +2788,14 @@ PRICING - never round, never invent:
   the row amounts still add up to the agreed goods total.
 - The goods total EXCLUDES shipping. "$112 plus shipping, shipping $20, total $132" means
   unit_price from 112, shipping_charges 20 - never fold shipping into the item price.
+- The summary's Pricing section lists each charge on its own labelled line. Read them
+  straight across: Goods Total -> the line items, Shipping -> shipping_charges,
+  Rush -> quote_rush_services, Packaging -> packaging_charges, Discount -> discount,
+  Grand Total -> grand_total. A charge with no line was never discussed: leave that key
+  out rather than guessing a number or writing 0.
+- If the only figure is a combined one ("$308 including shipping") you cannot split it:
+  put it in grand_total, leave shipping_charges out, and say so in quote_notes so the
+  agent fills the split in by hand.
 - amount = quantity x unit_price when both are known, otherwise 0.
 
 All rows in one quote must use the SAME quote_type. Leave unit_price/amount 0 when the summary

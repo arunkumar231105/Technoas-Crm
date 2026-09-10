@@ -61,16 +61,25 @@ function ChatImage({ att, className = 'max-h-64 max-w-full rounded-lg object-cov
     if (!hasName) return
     let cancelled = false, obj = null
     const load = async (tries = 0) => {
+      let missing = false
       try {
         const res = await fetch(`/api/artwork-file?name=${encodeURIComponent(att.name)}`,
           { headers: { Authorization: `Bearer ${getToken() || ''}` } })
+        // 404 = is naam ki koi copy hai hi nahi. Yeh intezaar se nahi badalta.
+        // Sirf ek chhoti si soorat me badal sakta hai: file abhi-abhi bheji gayi
+        // ho aur bytes save hone baaki hon — uske liye EK retry kaafi hai.
+        // Pehle har fail par 5 retry hoti thi, isliye jo 19 purani images kabhi
+        // save hi nahi hui unke liye har baar 5 request jaati thi aur console
+        // 404 se bhar jata tha.
+        missing = res.status === 404
         if (!res.ok) throw new Error('http ' + res.status)
         const blob = await res.blob()
         if (cancelled) return
         obj = URL.createObjectURL(blob); setBlobUrl(obj)
       } catch {
         if (cancelled) return
-        if (tries < 4) setTimeout(() => load(tries + 1), 1200)   // abhi bheji file: race -> retry
+        const limit = missing ? 1 : 4      // gayab: ek baar; network/server: pehle jaisa
+        if (tries < limit) setTimeout(() => load(tries + 1), 1200)
         else setOursFailed(true)   // PG copy nahi mili -> Meta CDN url fallback
       }
     }

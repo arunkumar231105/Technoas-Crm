@@ -27,6 +27,9 @@ export const printshop = {
     get: (id) => api.get(`/api/printshop/customers/${enc(id)}`).then((r) => r.data),
     create: (conversationId, payload) =>
       api.post(`/api/printshop/customers/${enc(conversationId)}`, payload).then((r) => r.data),
+    /** A repeat buyer: point this chat at the customer already on file. */
+    link: (conversationId, customerId) =>
+      api.post(`/api/printshop/customers/${enc(conversationId)}/link`, { customer_id: customerId }).then((r) => r.data),
   },
 
   quotations: {
@@ -77,9 +80,130 @@ export const printshop = {
   catalog: {
     search: (q) => api.get(`/api/catalog/styles?search=${enc(q || '')}&limit=50`)
       .then((r) => (r.styles || r.data || r || []).map(normStyle)),
-    get: (id) => api.get(`/api/catalog/styles/${enc(id)}`).then(normStyle),
+    // Ek style ki tafseel ek hi baar laayi jaati hai.
+    //
+    // Agent aksar kai rows par WAHI style (DG001) chunta hai, aur har chunav par
+    // ek naya call jaata tha. Browser ek host par 6 se zyada connection nahi
+    // kholta, isliye teen-chaar rows ke baad picker "load" par atak jaata tha.
+    // Style ki tafseel badalti nahi, isliye yaad rakhna mehfooz hai — aur jab do
+    // rows ek saath maangein to dono ko ek hi chalti hui request mil jaati hai.
+    get: (id) => {
+      const key = String(id)
+      if (styleCache.has(key)) return Promise.resolve(styleCache.get(key))
+      if (styleInFlight.has(key)) return styleInFlight.get(key)
+      const call = api.get(`/api/catalog/styles/${enc(key)}`).then(normStyle)
+        .then((style) => { styleCache.set(key, style); return style })
+        .finally(() => styleInFlight.delete(key))
+      styleInFlight.set(key, call)
+      return call
+    },
+    /** Catalogue badle to ye saaf kar dena. */
+    forget: () => { styleCache.clear(); styleInFlight.clear() },
   },
 }
+
+// Size ka naam customer jaise likhta hai aur catalogue jaise rakhta hai — dono
+// aksar alag hote hain. Catalogue "XXXL" likhta hai, customer "3XL" ya "XXXL";
+// catalogue "L", customer "Large" ya "Adult L". Pehle seedha string milaya jata
+// tha, isliye size match hi nahi hota aur row "Custom..." par gir jaati thi —
+// agent ko har row par haath se size bharna padta tha.
+//
+// Yahan dono taraf ko EK shakal par laate hain, phir milate hain. Catalogue ka
+// naam hi asli rehta hai; ye sirf pehchanne ka tarika hai.
+// Catalogue ke paas size ka ek hi naam hota hai; customer aur AI dono kuch bhi
+// likh sakte hain. Catalogue "XXXL" rakhta hai, saamne se "3XL" / "xxxl" /
+// "3X-Large" aa sakta hai; catalogue "L" rakhta hai, saamne se "Large" /
+// "Adult Large" / "LG". Pehle seedha string milaya jata tha, isliye size match
+// hi nahi hota tha aur row "Custom..." par gir jaati thi.
+//
+// Yahan dono taraf ko EK shakal par laate hain, phir milate hain. Catalogue ka
+// apna naam hi asli rehta hai — ye sirf pehchanne ka tarika hai.
+//
+// Catalogue me ye size hain: XS S M L XL XXL XXXL XXXXL XXXXXL, OS, NB,
+// 0/3M 3/6M 6/9M, aur 90-130 (kids). Isliye "3XL" ko "XXXL" banana zaroori hai,
+// ulta nahi.
+const SIZE_WORDS = {
+  XSMALL: 'XS', EXTRASMALL: 'XS', XS: 'XS',
+  SMALL: 'S', SM: 'S', S: 'S',
+  MEDIUM: 'M', MED: 'M', M: 'M',
+  LARGE: 'L', LG: 'L', L: 'L',
+  XLARGE: 'XL', EXTRALARGE: 'XL', XLG: 'XL', XL: 'XL', '1X': 'XL', '1XL': 'XL',
+  ONESIZE: 'OS', ONESIZEFITSALL: 'OS', OSFA: 'OS', FREESIZE: 'OS', OS: 'OS',
+  NEWBORN: 'NB', NB: 'NB',
+}
+// Aage lage hue lafz jo size nahi batate.
+const SIZE_NOISE = /^(ADULT|ADULTS|MENS|MEN|WOMENS|WOMEN|LADIES|UNISEX|REGULAR|STANDARD)/
+
+// Youth/kids ki apni ladder hai: 2T 3T 4T 5T, YS YM YL YXL.
+// Ise adult se milane ki koshish kabhi nahi karni — "Youth Small" ko "S" maan
+// lena adult Small bhej dega: galat size, galat SKU, galat daam. Isliye youth
+// hamesha "Y" ke saath apni jagah rehta hai.
+const YOUTH_PREFIXES = ['YOUTH', 'JUNIORS', 'JUNIOR', 'KIDS', 'GIRLS', 'BOYS', 'YTH', 'KID', 'GIRL', 'BOY', 'JR']
+const YOUTH_DIRECT = { YS: 'YS', YM: 'YM', YL: 'YL', YXL: 'YXL', YXS: 'YXS' }
+// Prefix hatane ke baad jo bacha, wo tabhi size hai jab in me se ho. Warna
+// "Junior S" ko "JUNIORS" (plural) samajh liya jata, ya "JuniorSmall" ka "MALL"
+// bhi size lagne lagta.
+const ADULT_KEYS = new Set(['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL', 'XXXXL', 'XXXXXL'])
+
+export function canonSize(v) {
+  let t = String(v ?? '').toUpperCase().replace(/[^A-Z0-9/]/g, '')
+  if (!t) return ''
+  let prev
+  do { prev = t; t = t.replace(SIZE_NOISE, '') } while (t !== prev)   // "Adult Mens L"
+  // ── youth / kids ───────────────────────────────────────────────────────
+  if (YOUTH_DIRECT[t]) return YOUTH_DIRECT[t]
+  // "Toddler 3T", "3T"
+  let k = /^(?:TODDLER|TOD|T)?([2-6])T$/.exec(t)
+  if (k) return k[1] + 'T'
+  // Sabse lamba prefix pehle; agar uske baad bacha hua hissa size nahi nikla to
+  // chhote prefix par chalo ("KIDS" = KID + S, par "KIDSMEDIUM" = KIDS + MEDIUM).
+  for (const pre of YOUTH_PREFIXES) {
+    if (!t.startsWith(pre)) continue
+    const rest = t.slice(pre.length)
+    const tod = /^([2-6])T$/.exec(rest)
+    if (tod) return tod[1] + 'T'
+    const adult = rest ? canonSize(rest) : ''
+    if (ADULT_KEYS.has(adult)) return 'Y' + adult
+  }
+
+  if (SIZE_WORDS[t]) return SIZE_WORDS[t]
+  // "Large Size" ka SIZE bekaar hai, par "One Size" ka nahi — isliye poora lafz
+  // pehle dekh lete hain, kaatne ke baad dobara.
+  t = t.replace(/SIZE$/, '')
+  if (!t) return ''
+  if (SIZE_WORDS[t]) return SIZE_WORDS[t]
+
+  // "2XL", "3X", "4X-Large" -> XX.. + L  (catalogue ginti nahi, X dohrata hai)
+  let m = /^(\d)X(?:L|LARGE|LG)?$/.exec(t)
+  if (m && +m[1] >= 1 && +m[1] <= 6) return +m[1] === 1 ? 'XL' : 'X'.repeat(+m[1]) + 'L'
+
+  // "XXLARGE", "XXXLG" -> XXL, XXXL   |   "XXSMALL" -> XXS
+  m = /^(X{1,6})(?:L|LARGE|LG)$/.exec(t)
+  if (m) return m[1] + 'L'
+  m = /^(X{1,6})(?:S|SMALL|SM)$/.exec(t)
+  if (m) return m[1] + 'S'
+
+  // "2XS" -> XXS
+  m = /^(\d)XS$/.exec(t)
+  if (m && +m[1] >= 2 && +m[1] <= 6) return 'X'.repeat(+m[1]) + 'S'
+
+  return t
+}
+/** Catalogue ki list me se wo size jo is likhe hue naam se milta hai. */
+export function matchSize(sizes, wanted) {
+  const want = canonSize(wanted)
+  if (!want) return undefined
+  return (sizes || []).find((z) => canonSize(z.size_name) === want)
+}
+/** Wahi baat colour ke liye — bas case aur spaces ka farq. */
+export function matchColour(colors, wanted) {
+  const want = String(wanted ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+  if (!want) return undefined
+  return (colors || []).find((c) => String(c.display_name || '').trim().toLowerCase().replace(/\s+/g, ' ') === want)
+}
+
+const styleCache = new Map()      // id -> style (poori tafseel)
+const styleInFlight = new Map()   // id -> chal rahi request
 
 // The CRM's catalog endpoint answers in its own short shape. Printshop's form
 // reads style_color_id / display_name / size_name / sku_code, so translate here

@@ -220,7 +220,6 @@ const OS_TABS = [
   ['summary', 'Order Summary'],
   ['details', 'Order Details'],
   ['quote', 'Quotation'],
-  ['client', 'Client Summary'],
 ]
 
 /** Ek sub-tab ka pane: header (title + hint + actions), content, aur agla step. */
@@ -1443,15 +1442,20 @@ export default function LeadPanel({ conv, onClose }) {
     if (!cid || !ohStruct) return
     setOhConverting(true)
     try {
-      // Table har field dikhati hai, bhale hi khaali ho — taaki agent bhar sake.
-      // Par khaali value BHEJNA nahi hai: prefill ek merge hai, aur '' bhej dene se
-      // wo cheez mit jati jo Printshop ko customer record se pehle hi pata thi.
+      // Do tarah ke khaane, do alag usool:
+      //
+      //  * Paise (shipping/rush/packaging/discount/total) — HAMESHA bheje jate hain,
+      //    0 bhi. Yeh order summary ke apne numbers hain. Pehle inhe khaali hone par
+      //    chhod diya jata tha, aur Printshop ka prefill CRM ke lead record ki purani
+      //    value utha leta tha — summary me $20 aur quote me $25 isi wajah se hota tha.
+      //  * Naam/pata/email — sirf tab jab kuch likha ho. Yeh Printshop ko customer
+      //    record se pehle se pata hote hain; khaali bhejna unhe mita dega.
       const money = OS_MONEY_FIELDS.map((f) => f[0])
       const q = {}
+      for (const m of money) q[m] = Number(ohStruct[m]) || 0
       for (const [k, v] of Object.entries(ohStruct)) {
-        if (k === 'line_items') continue
+        if (k === 'line_items' || money.includes(k)) continue
         if (v == null || v === '') continue
-        if (money.includes(k) && !Number(v)) continue
         q[k] = v
       }
       const rows = osRows().map((r) => {
@@ -1509,23 +1513,32 @@ export default function LeadPanel({ conv, onClose }) {
     if (changed && v) await extractStructured(v)
   }
   // Send the order summary into the customer's conversation as a message.
-  // Chuni hui missing cheezein ek message me: settings wali ek line + numbered sawaal.
-  const missingMessage = () => {
-    const picks = ohMissing.filter((_, i) => ohMissSel.has(i))
-    const intro = (ohCfg?.missing_intro || 'please send this').trim()
-    const lines = picks.map((m, i) => `${i + 1}. ${m.customer_question || m.reason || m.field}`)
-    return [intro, ...lines].join(String.fromCharCode(10))
-  }
+  // Har chuna hua sawaal apne ALAG message me jata hai, ek numbered list me nahi.
+  // Customer ek sawaal ka jawab de kar agle par aa sake — ek lambi list par log
+  // aksar sirf pehle ya aakhri point ka jawab dete hain. Upar wali "please send
+  // this" line bhi hat gayi: sawaal khud hi apni baat keh dete hain.
+  const missingPicks = () => ohMissing
+    .filter((_, i) => ohMissSel.has(i))
+    .map((m) => String(m.customer_question || m.reason || m.field || '').trim())
+    .filter(Boolean)
   const sendMissingToChat = async () => {
-    const text = missingMessage().trim()
-    if (!cid || !ohMissSel.size || !text) return
+    const picks = missingPicks()
+    if (!cid || !picks.length) return
     setOhSending(true)
+    let sent = 0
     try {
-      await api.post('/api/meta/send', { conversationId: cid, text, clientTs: Date.now(), clientId: `ordmiss-${Date.now()}` })
-      toast(`${ohMissSel.size} sent to the chat`, 'success')
+      for (const text of picks) {
+        await api.post('/api/meta/send', {
+          conversationId: cid, text,
+          clientTs: Date.now(), clientId: `ordmiss-${Date.now()}-${sent}`,
+        })
+        sent++
+      }
+      toast(`${sent} ${sent === 1 ? 'question' : 'questions'} sent`, 'success')
       setOhMissSel(new Set())
-    } catch (e) { toast(e?.message || 'Could not send', 'error') }
-    finally { setOhSending(false) }
+    } catch (e) {
+      toast(sent ? `${sent} sent, then: ${e?.message || 'send failed'}` : (e?.message || 'Could not send'), 'error')
+    } finally { setOhSending(false) }
   }
 
   // Chhoti summary hi customer ko jaati hai (agent ne edit ki ho to wahi).
@@ -1917,12 +1930,12 @@ export default function LeadPanel({ conv, onClose }) {
         {tab === 'orderhistory' && (<div className="space-y-3">
           <div>
             <h3 className="text-sm font-bold text-slate-800">Order Summary</h3>
-            <p className="text-[11px] leading-snug text-slate-500">Four steps: AI reads the chat and writes the <b>summary</b> (1); the summary is broken into <b>editable order details</b> (2); those details fill the <b>quotation</b> (3); and a <b>short summary</b> goes to the customer (4).</p>
+            <p className="text-[11px] leading-snug text-slate-500">Step 1 has the <b>summary</b>, what is still <b>missing</b>, and the <b>short summary</b> for the customer. Step 2 turns it into <b>editable order details</b>; step 3 fills the <b>quotation</b> from them.</p>
           </div>
           {/* Sub-tabs. Tick = wo step ho chuka, taaki agent ko dikhe kahan tak pahuncha. */}
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
             {OS_TABS.map((t, i) => {
-              const done = { summary: !!ohSummary, details: !!ohStruct, quote: ohFilledQuote, client: !!ohShort }[t[0]]
+              const done = { summary: !!ohSummary, details: !!ohStruct, quote: ohFilledQuote }[t[0]]
               const on = osTab === t[0]
               return (
                 <button key={t[0]} onClick={() => setOsTab(t[0])}
@@ -2019,6 +2032,91 @@ export default function LeadPanel({ conv, onClose }) {
                       )
                     })}
                   </div>
+                </div>
+              )}
+
+              {/* Jo cheezein quote ke liye abhi missing hain. Tick karo aur seedha customer ko bhej do. */}
+              {!ohBusy && ohMissing.length > 0 && (
+                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-amber-700">
+                      Still missing — ask the customer ({ohMissing.length})
+                    </span>
+                    <span className="flex items-center gap-2 text-[11px]">
+                      <button onClick={() => setOhMissSel(new Set(ohMissing.map((_, i) => i)))}
+                        className="font-semibold text-amber-700 underline hover:text-amber-900">Select all</button>
+                      {ohMissSel.size > 0 && (
+                        <button onClick={() => setOhMissSel(new Set())} className="font-semibold text-slate-500 underline hover:text-slate-700">Clear</button>
+                      )}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {ohMissing.map((m, i) => {
+                      const on = ohMissSel.has(i)
+                      return (
+                        <label key={i} className={'flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 ' + (on ? 'bg-amber-100/70' : 'hover:bg-amber-100/40')}>
+                          <input type="checkbox" checked={on} onChange={() => setOhMissSel((s) => {
+                            const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n
+                          })} className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-600" />
+                          <span className="flex-1 text-[12px] leading-snug text-amber-900">
+                            {m.customer_question || m.reason || m.field}
+                            {m.field && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">{m.field}</span>}
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                  {ohMissSel.size > 0 && (
+                    <div className="mt-2 border-t border-amber-200 pt-2">
+                      <div className="mb-1.5 space-y-1">
+                        {missingPicks().map((t, i) => (
+                          <p key={i} className="rounded-md bg-white/70 px-2 py-1.5 text-[11px] leading-snug text-slate-600">{t}</p>
+                        ))}
+                        <p className="text-[10px] text-amber-700">Each one goes as its own message.</p>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-amber-800">{ohMissSel.size} selected</span>
+                        <button onClick={sendMissingToChat} disabled={ohSending}
+                          className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50">
+                          {ohSending ? 'Sending…' : '➤ Send to Chat (' + ohMissSel.size + ')'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Chhoti summary jo customer ko jaati hai. Ab yahi, summary aur baaki
+                  sawaalon ke saath — teenon ek nazar me, alag tab me nahi. */}
+              {!ohBusy && ohShort && (
+                <div className="rounded-lg border border-brand-200 bg-white p-3">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                      Client Summary — what goes to the customer
+                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {ohShortEdit ? (
+                        <>
+                          <button onClick={() => setOhShortEdit(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
+                          <button onClick={() => { setOhShort(ohShortDraft); setOhShortEdit(false); ohxSave({ short: ohShortDraft }) }}
+                            className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
+                        </>
+                      ) : (
+                        <>
+                          <button onClick={() => { setOhShortDraft(ohShort); setOhShortEdit(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">&#9998; Edit</button>
+                          <button onClick={() => { navigator.clipboard?.writeText(ohShort) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
+                          <button onClick={sendShortToChat} disabled={ohSending}
+                            className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
+                            {ohSending ? 'Sending…' : '➤ Send to Chat'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {ohShortEdit
+                    ? <textarea value={ohShortDraft} onChange={(e) => setOhShortDraft(e.target.value)} rows={10}
+                        className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
+                    : <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-800">{ohShort}</p>}
                 </div>
               )}
 
@@ -2169,58 +2267,13 @@ export default function LeadPanel({ conv, onClose }) {
               )
             })()}
 
-            {/* Jo cheezein quote ke liye abhi missing hain. Tick karo aur seedha customer ko bhej do. */}
-            {!ohBusy && ohMissing.length > 0 && (
-              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wide text-amber-700">
-                    Still missing — ask the customer ({ohMissing.length})
-                  </span>
-                  <span className="flex items-center gap-2 text-[11px]">
-                    <button onClick={() => setOhMissSel(new Set(ohMissing.map((_, i) => i)))}
-                      className="font-semibold text-amber-700 underline hover:text-amber-900">Select all</button>
-                    {ohMissSel.size > 0 && (
-                      <button onClick={() => setOhMissSel(new Set())} className="font-semibold text-slate-500 underline hover:text-slate-700">Clear</button>
-                    )}
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  {ohMissing.map((m, i) => {
-                    const on = ohMissSel.has(i)
-                    return (
-                      <label key={i} className={'flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 ' + (on ? 'bg-amber-100/70' : 'hover:bg-amber-100/40')}>
-                        <input type="checkbox" checked={on} onChange={() => setOhMissSel((s) => {
-                          const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n
-                        })} className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-600" />
-                        <span className="flex-1 text-[12px] leading-snug text-amber-900">
-                          {m.customer_question || m.reason || m.field}
-                          {m.field && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700">{m.field}</span>}
-                        </span>
-                      </label>
-                    )
-                  })}
-                </div>
-                {ohMissSel.size > 0 && (
-                  <div className="mt-2 border-t border-amber-200 pt-2">
-                    <p className="mb-1.5 whitespace-pre-wrap rounded-md bg-white/70 px-2 py-1.5 text-[11px] leading-snug text-slate-600">{missingMessage()}</p>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-amber-800">{ohMissSel.size} selected</span>
-                      <button onClick={sendMissingToChat} disabled={ohSending}
-                        className="rounded-md bg-amber-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50">
-                        {ohSending ? 'Sending…' : '➤ Send to Chat (' + ohMissSel.size + ')'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </OsPane>
           </div>
 
           {/* ─────────── 3. Into the quotation ─────────── */}
           <div style={{ display: osTab === 'quote' ? undefined : 'none' }}>
           <OsPane title="Convert to Quotation" hint="Fills the Quote form with exactly what step 2 shows — no second AI pass."
-            onNext={() => setOsTab('client')} nextLabel="Client Summary">
+            >
             <div className="flex flex-wrap items-center gap-2">
               <button onClick={convertToQuotation} disabled={ohConverting || !ohStruct}
                 title={ohStruct ? 'Fill the Quote form from the details above' : 'Read the order details in step 2 first'}
@@ -2243,32 +2296,6 @@ export default function LeadPanel({ conv, onClose }) {
           </OsPane>
           </div>
 
-          {/* ─────────── 4. Short summary for the customer ─────────── */}
-          <div style={{ display: osTab === 'client' ? undefined : 'none' }}>
-          <OsPane title="Short Summary — for the customer" hint="The short confirmation that actually goes into the chat."
-            right={!ohShort ? null : (ohShortEdit ? (
-              <>
-                <button onClick={() => setOhShortEdit(false)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
-                <button onClick={() => { setOhShort(ohShortDraft); setOhShortEdit(false); ohxSave({ short: ohShortDraft }) }}
-                  className="rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
-              </>
-            ) : (
-              <>
-                <button onClick={() => { setOhShortDraft(ohShort); setOhShortEdit(true) }} className="text-[11px] font-semibold text-brand-600 hover:text-brand-700">✎ Edit</button>
-                <button onClick={() => { navigator.clipboard?.writeText(ohShort) }} className="text-[11px] font-semibold text-slate-400 hover:text-slate-600">Copy</button>
-                <button onClick={sendShortToChat} disabled={ohSending}
-                  className="rounded-md bg-brand-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">
-                  {ohSending ? 'Sending…' : '➤ Send to Chat'}
-                </button>
-              </>
-            ))}>
-            {!ohShort && <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-6 text-center text-[12px] text-slate-400">Comes with the summary in step 1.</div>}
-            {ohShort && (ohShortEdit
-              ? <textarea value={ohShortDraft} onChange={(e) => setOhShortDraft(e.target.value)} rows={10}
-                  className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-brand-500" />
-              : <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-slate-800">{ohShort}</p>)}
-          </OsPane>
-          </div>
         </div>)}
 
         {tab === 'shipping' && (<div className="space-y-3">

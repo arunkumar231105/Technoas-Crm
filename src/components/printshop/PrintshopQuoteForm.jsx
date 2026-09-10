@@ -18,7 +18,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown, Edit3, MessageCircle, Package, Plus, Save, Send, Trash2, User2,
 } from 'lucide-react'
-import { printshop } from '../../lib/printshop.js'
+import { printshop, matchColour, matchSize } from '../../lib/printshop.js'
 import { ApparelStyleSelect } from './ApparelStyleSelect.jsx'
 
 const uid = () => Math.random().toString(36).slice(2, 8)
@@ -68,6 +68,30 @@ const formatTransferSize = (width, height) => {
   if (w) return `${w}" wide`
   if (h) return `${h}" high`
   return 'DTF Transfer'
+}
+
+// Ek catalogue style ko ek apparel row par lagana. Dono raste isi se guzarte
+// hain — agent ka picker, aur prefill ka code se jodna — taaki row dono soorat
+// me bilkul ek jaisi bane.
+function applyStyle(item, style) {
+  // Naam jaisa likha hai waisa nahi, matlab ke hisaab se milao: "Large" = "L",
+  // "4XL" = "XXXXL", "Adult M" = "M". Warna size match hota hi nahi tha aur row
+  // "Custom..." par gir jaati thi.
+  const colour = matchColour(style.colors, item.variant)
+  const size = matchSize(style.sizes, item.sizes)
+  const variant = style.variants?.find((v) => v.style_color_id === colour?.style_color_id && v.style_size_id === size?.style_size_id)
+  return {
+    ...item,
+    styleId: style.id, styleCode: style.sku, brand: style.brand,
+    productImage: style.image_url ?? item.productImage,
+    styleDescription: style.description ?? item.styleDescription,
+    // The picked style's BlankTex name is the item — it replaces the guess.
+    description: style.name || item.description,
+    availableColors: style.colors ?? [], availableSizes: style.sizes ?? [], availableVariants: style.variants ?? [],
+    colorId: colour?.style_color_id, sizeId: size?.style_size_id,
+    variant: colour?.display_name ?? item.variant, sizes: size?.size_name ?? item.sizes,
+    sku: variant?.sku_code ?? item.sku,
+  }
 }
 
 const INITIAL_CHARGES = [
@@ -522,25 +546,42 @@ export function PrintshopQuoteForm({
   }])
 
   const linkStyleToItem = (itemId, style) => {
-    setApparelItems((prev) => prev.map((item) => {
-      if (item.id !== itemId) return item
-      const colour = style.colors?.find((c) => c.display_name.toLowerCase() === (item.variant || '').trim().toLowerCase())
-      const size = style.sizes?.find((z) => z.size_name.toLowerCase() === (item.sizes || '').trim().toLowerCase())
-      const variant = style.variants?.find((v) => v.style_color_id === colour?.style_color_id && v.style_size_id === size?.style_size_id)
-      return {
-        ...item,
-        styleId: style.id, styleCode: style.sku, brand: style.brand,
-        productImage: style.image_url ?? item.productImage,
-        styleDescription: style.description ?? item.styleDescription,
-        // The picked style's BlankTex name is the item — it replaces the guess.
-        description: style.name || item.description,
-        availableColors: style.colors ?? [], availableSizes: style.sizes ?? [], availableVariants: style.variants ?? [],
-        colorId: colour?.style_color_id, sizeId: size?.style_size_id,
-        variant: colour?.display_name ?? item.variant, sizes: size?.size_name ?? item.sizes,
-        sku: variant?.sku_code ?? item.sku,
-      }
-    }))
+    setApparelItems((prev) => prev.map((item) => (item.id === itemId ? applyStyle(item, style) : item)))
   }
+
+  // Prefill (Order Summary se) sirf style ka CODE deta hai — "DG001" — poori
+  // tafseel nahi. Isliye row par DG001 dikhta to tha par catalogue se juda nahi
+  // hota tha: colour aur size ki list khaali, SKU "Select color + size" par atka
+  // hua, aur agent ko har row par dobara wahi style chunni padti thi.
+  //
+  // Ab code se style ek baar dhoondh kar un SAARI rows me jod dete hain jo usi
+  // code par hain. catalog.get cache karta hai, isliye das rows hon tab bhi call
+  // ek hi jata hai — wahi cheez jo picker par "teen ke baad atak jaana" karti thi.
+  const triedCodes = useRef(new Set())
+  useEffect(() => { triedCodes.current = new Set() }, [p])   // naya prefill, nayi koshish
+  useEffect(() => {
+    const codes = [...new Set(apparelItems
+      .filter((i) => i.styleCode && !i.styleId)
+      .map((i) => String(i.styleCode).toUpperCase())
+      .filter((c) => !triedCodes.current.has(c)))]
+    if (!codes.length) return
+    let live = true
+    ;(async () => {
+      for (const code of codes) {
+        triedCodes.current.add(code)          // ek code, ek koshish
+        try {
+          const hit = (await printshop.catalog.search(code))
+            .find((x) => String(x.sku).toUpperCase() === code)
+          if (!hit || !live) continue
+          const style = await printshop.catalog.get(hit.id)
+          if (!live) return
+          setApparelItems((rows) => rows.map((r) =>
+            (!r.styleId && String(r.styleCode).toUpperCase() === code) ? applyStyle(r, style) : r))
+        } catch { /* row apne code ke saath rehti hai — agent haath se chun sakta hai */ }
+      }
+    })()
+    return () => { live = false }
+  }, [apparelItems, p])
   const selectApparelColor = (item, colorId) => {
     const color = item.availableColors?.find((v) => v.style_color_id === colorId)
     const matchingSku = item.availableVariants?.find((v) => v.style_color_id === colorId && v.style_size_id === item.sizeId)
