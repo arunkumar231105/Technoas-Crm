@@ -155,6 +155,27 @@ async function resolveCustomerId(conversationId, co, existing) {
       id = r.rows[0]?.id || null
     } catch { /* fall through */ }
   }
+  // Last resort — a customer created for this chat whose link was lost: match by
+  // the exact name the chat carries, but ONLY when a SINGLE live customer has it,
+  // so it can never guess between two people of the same name. On a hit, stamp the
+  // social id so from now on it resolves by PSID and never needs the name again
+  // (self-healing — this branch runs once per orphaned customer).
+  if (!id) {
+    try {
+      const nm = (await dbQuery(`SELECT full_name FROM app.customers WHERE customer_id = $1`, [co.customer_id])).rows[0]?.full_name
+      if (nm && String(nm).trim()) {
+        const m = await dbQuery(
+          `SELECT id FROM public.customers WHERE lower(trim(name)) = lower(trim($1)) AND deleted_at IS NULL`, [nm])
+        if (m.rows.length === 1) {
+          id = m.rows[0].id
+          if (psid) {
+            const col = String(co.legacy_id || '').startsWith('ig:') ? 'instagram_id' : 'facebook_id'
+            await dbQuery(`UPDATE public.customers SET ${col} = COALESCE(NULLIF(${col}, ''), $1), updated_at = now() WHERE id = $2`, [psid, id]).catch(() => {})
+          }
+        }
+      }
+    } catch { /* fall through */ }
+  }
   if (id) { await writeLink(conversationId, { printshop_customer_id: id }).catch(() => {}) }
   return id
 }
