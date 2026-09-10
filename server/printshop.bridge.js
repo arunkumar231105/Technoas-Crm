@@ -112,7 +112,28 @@ async function printshop(path, { method = 'GET', body } = {}) {
  * time. Same database, read directly; no guessing by name.
  */
 async function resolveCustomerId(conversationId, co, existing) {
-  if (existing) return existing
+  // A pointer to a customer someone has since deleted is no pointer: trusting it
+  // left the tab on a blank "New Customer" form, whose Save then collided with
+  // the real customer of the same name.
+  if (existing && await isLiveCustomer(existing)) return existing
+  // Robust link by the chat's social id (the fb:/ig: PSID). A customer created
+  // for this conversation carries its facebook_id / instagram_id, so it is found
+  // even when the saved pointer was lost or points at a since-deleted customer.
+  // The PSID is unique to one person, so this never links the wrong customer —
+  // the whole "customer exists but the panel says create one" problem.
+  const psid = String(co.legacy_id || '').includes(':') ? String(co.legacy_id).split(':')[1] : null
+  if (psid) {
+    try {
+      const r = await dbQuery(
+        `SELECT id FROM public.customers
+          WHERE (facebook_id = $1 OR instagram_id = $1) AND deleted_at IS NULL
+          ORDER BY created_at LIMIT 1`, [psid])
+      if (r.rows[0]?.id) {
+        await writeLink(conversationId, { printshop_customer_id: r.rows[0].id }).catch(() => {})
+        return r.rows[0].id
+      }
+    } catch { /* fall through */ }
+  }
   const legacyId = co.legacy_id || String(conversationId)
   const leadKeyId = stableUuidFromText(`crm:${legacyId}`)
   const custDetId = stableUuidFromText(`crm-customer:${co.customer_id || legacyId}`)
@@ -121,7 +142,9 @@ async function resolveCustomerId(conversationId, co, existing) {
   let id = null
   try {
     const r = await dbQuery(
-      `SELECT customer_id FROM public.leads WHERE id = $1 AND customer_id IS NOT NULL`, [leadKeyId])
+      `SELECT l.customer_id FROM public.leads l
+         JOIN public.customers c ON c.id = l.customer_id AND c.deleted_at IS NULL
+        WHERE l.id = $1`, [leadKeyId])
     id = r.rows[0]?.customer_id || null
   } catch { /* fall through */ }
   // The derived customer itself, for a lead row that never got the back-link.
@@ -134,6 +157,30 @@ async function resolveCustomerId(conversationId, co, existing) {
   }
   if (id) { await writeLink(conversationId, { printshop_customer_id: id }).catch(() => {}) }
   return id
+}
+
+async function isLiveCustomer(id) {
+  try {
+    const r = await dbQuery(
+      `SELECT 1 FROM public.customers WHERE id::text = $1 AND deleted_at IS NULL`, [String(id)])
+    return r.rows.length > 0
+  } catch { return true }   // can't tell — keep the pointer rather than drop a good one
+}
+
+// Printshop's own duplicate-name key (customers.service.js NAME_KEY): case,
+// spacing, punctuation and accents ignored. Used only to say WHICH customer a
+// refused Save collided with, so the agent can link the chat to them.
+const nameKey = (col) => `regexp_replace(lower(translate(btrim(${col}),
+  'áàâäãéèêëíìîïóòôöõúùûüñçÁÀÂÄÃÉÈÊËÍÌÎÏÓÒÔÖÕÚÙÛÜÑÇ',
+  'aaaaaeeeeiiiiooooouuuuncAAAAAEEEEIIIIOOOOOUUUUNC')), '[^a-z0-9]', '', 'g')`
+
+async function customerOnFileByName(name) {
+  if (!name) return null
+  const r = await dbQuery(
+    `SELECT id, customer_number, name FROM public.customers
+      WHERE deleted_at IS NULL AND ${nameKey('name')} = ${nameKey('$1')}
+      ORDER BY created_at LIMIT 1`, [name])
+  return r.rows[0] || null
 }
 
 async function readLink(conversationId) {
@@ -289,12 +336,50 @@ export function printshopRoutes({ authRequired }) {
    * screen can auto-fill from it the way the Printshop screen does.
    */
   router.post('/customers/:cid', wrap(async (req, res) => {
-    const customer = await printshop('/api/crm/customers', {
-      method: 'POST',
-      body: { ...req.body, agent_email: req.user?.email || '' },
-    })
+    // Stamp the chat's social id (PSID) onto the customer so it is permanently
+    // findable from this conversation, even if the saved pointer is ever lost.
+    const co = await resolveIds(req.params.cid).catch(() => null)
+    const psid = String(co?.legacy_id || '').includes(':') ? String(co.legacy_id).split(':')[1] : null
+    const social = psid
+      ? (String(co.legacy_id).startsWith('ig:') ? { instagram_id: psid } : { facebook_id: psid })
+      : {}
+    let customer
+    try {
+      customer = await printshop('/api/crm/customers', {
+        method: 'POST',
+        body: { ...req.body, ...social, agent_email: req.user?.email || '' },
+      })
+    } catch (e) {
+      // Refused as a duplicate name: say who is already on file, so the panel
+      // can offer to link this chat to them instead of dead-ending.
+      const existing = e.status === 409 ? await customerOnFileByName(req.body?.name).catch(() => null) : null
+      if (!existing) throw e
+      return res.status(409).json({ error: e.message, existing })
+    }
     await writeLink(req.params.cid, { printshop_customer_id: customer.id })
     res.status(201).json({ data: customer })
+  }))
+
+  /**
+   * This chat is a customer already on file — a repeat buyer. Point the
+   * conversation at them instead of creating anyone. The Printshop lead row gets
+   * the same link, so Submit/Complete adopts this customer rather than minting a
+   * CUST-CRM- duplicate.
+   */
+  router.post('/customers/:cid/link', wrap(async (req, res) => {
+    const customerId = String(req.body?.customer_id || '')
+    if (!customerId || !(await isLiveCustomer(customerId))) {
+      const e = new Error('That customer is not on file any more.'); e.status = 404; throw e
+    }
+    const co = await resolveIds(req.params.cid)
+    if (!co) { const e = new Error('Conversation not found'); e.status = 404; throw e }
+    await writeLink(req.params.cid, { printshop_customer_id: customerId })
+    const leadKeyId = stableUuidFromText(`crm:${co.legacy_id || String(req.params.cid)}`)
+    await dbQuery(
+      `UPDATE public.leads SET customer_id = $1, updated_at = now() WHERE id = $2`,
+      [customerId, leadKeyId]).catch(() => {})
+    const customer = await printshop(`/api/crm/customers/${encodeURIComponent(customerId)}`)
+    res.json({ data: customer })
   }))
 
   /* ── Quotations ────────────────────────────────────────────────────────── */
