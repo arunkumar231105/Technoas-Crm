@@ -329,7 +329,9 @@ export function OrderPreview({ orderId, order: given, onClose, notify, embedded 
 
   const isPaid = order.payment_status === 'Paid' || invoice?.status === 'Paid'
   const amountPaid = isPaid ? Number(order.total) : invoice ? Number(invoice.amount_paid || 0) : 0
-  const balanceDue = isPaid ? 0 : Math.max(0, invoice ? Number(invoice.balance_due || 0) : Number(order.total) - amountPaid)
+  // Printshop keeps balance_due = 0 on every invoice, so derive the real balance
+  // from total minus what was received rather than trusting that 0.
+  const balanceDue = isPaid ? 0 : Math.max(0, Number(order.total) - amountPaid)
   const lastPayment = invoice?.payments?.length ? invoice.payments[invoice.payments.length - 1] : null
 
   const statusOrder = ['Draft', 'Confirmed', 'In Production', 'Ready to Ship', 'Shipped', 'Delivered']

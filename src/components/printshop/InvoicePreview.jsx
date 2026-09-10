@@ -360,10 +360,12 @@ export function InvoicePreview({ invoiceId, invoice: given, quotation: givenQuot
   // figure that was quoted and billed.
   const itemsOnly = Math.max(0, Number(invoice.subtotal)) || calculatedItemsTotal
   const invoiceIsPaid = invoice.status === 'Paid'
+  // Printshop stores balance_due = 0 on EVERY invoice (it bills advance-first), so
+  // it cannot tell paid from unpaid — derive the real balance from total minus
+  // what was actually received. A fresh unpaid invoice then shows what is owed,
+  // not "$0 due" that makes it look already settled.
   const invoiceBalanceDue = invoiceIsPaid ? 0
-    : Math.max(0, invoice.balance_due == null
-      ? Number(invoice.total) - Number(invoice.amount_paid || 0)
-      : Number(invoice.balance_due))
+    : Math.max(0, Number(invoice.total) - Number(invoice.amount_paid || 0))
   const currency = invoice.currency || 'USD'
   const money = (value) => {
     const amount = Number(value ?? 0) || 0
