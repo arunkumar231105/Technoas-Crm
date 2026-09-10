@@ -9,6 +9,7 @@
 import { useEffect, useState } from 'react'
 import { printshop } from '../../lib/printshop.js'
 import { scopeCss } from './scopeCss.js'
+import { downloadPdf } from './docExport.js'
 
 const fmt = (n) => '$' + Number(n ?? 0).toFixed(2)
 const fmtDate = (d) => d ? new Date(d).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : '—'
@@ -233,6 +234,14 @@ export function InvoiceReceiptPreview({ invoiceId, invoice: given, quotation: gi
   const [invoice, setInvoice] = useState(given ?? null)
   const [quotation, setQuotation] = useState(givenQuote ?? null)
   const [loading, setLoading] = useState(!given)
+  const [downloading, setDownloading] = useState(false)
+  const handleDownload = async () => {
+    if (downloading) return
+    setDownloading(true)
+    try { await downloadPdf('.ps-invoice-receipt', `Receipt-${invoice?.invoice_number || ''}`) }
+    catch (e) { notify?.(e?.message || 'Could not build the PDF', 'error') }
+    finally { setDownloading(false) }
+  }
 
   useEffect(() => {
     if (given || !invoiceId) return
@@ -304,7 +313,7 @@ export function InvoiceReceiptPreview({ invoiceId, invoice: given, quotation: gi
     <div className="ps-invoice-receipt">
       <style>{SCOPED_CSS}</style>
       {onClose && <button className="back-btn" onClick={onClose}>← Back</button>}
-      <button className="print-btn" onClick={() => window.print()}>🖨️ Print / Save PDF</button>
+      <button className="print-btn" onClick={handleDownload} disabled={downloading}>{downloading ? '⏳ Preparing…' : '🖨️ Download PDF'}</button>
 
       <div className="receipt-wrap">
         {/* ── HEADER ── */}

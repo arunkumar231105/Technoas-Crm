@@ -12,6 +12,7 @@
 import { useEffect, useState } from 'react'
 import { printshop } from '../../lib/printshop.js'
 import { scopeCss } from './scopeCss.js'
+import { downloadPdf } from './docExport.js'
 
 const fmt = (n) => '$ ' + Number(n ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const fmt2 = (v) => (Number(v ?? 0) || 0).toFixed(2)
@@ -317,6 +318,14 @@ const SCOPED_CSS = scopeCss(CSS, SCOPE)
 export function QuotePreview({ quotationId, quote: given, onClose, notify }) {
   const [quote, setQuote] = useState(given ?? null)
   const [loading, setLoading] = useState(!given)
+  const [downloading, setDownloading] = useState(false)
+  const handleDownload = async () => {
+    if (downloading) return
+    setDownloading(true)
+    try { await downloadPdf('.ps-quote-print', `Quotation-${quote?.quote_number || ''}`) }
+    catch (e) { notify?.(e?.message || 'Could not build the PDF', 'error') }
+    finally { setDownloading(false) }
+  }
 
   useEffect(() => {
     if (given || !quotationId) return
@@ -359,7 +368,7 @@ export function QuotePreview({ quotationId, quote: given, onClose, notify }) {
       <style>{SCOPED_CSS}</style>
 
       {onClose && <button className="no-print back-btn" onClick={onClose}>← Back</button>}
-      <button className="no-print print-btn" onClick={() => window.print()}>🖨️ Download / Print PDF</button>
+      <button className="no-print print-btn" onClick={handleDownload} disabled={downloading}>{downloading ? '⏳ Preparing…' : '🖨️ Download PDF'}</button>
 
       <div className="page">
         {/* ── HEADER ── */}

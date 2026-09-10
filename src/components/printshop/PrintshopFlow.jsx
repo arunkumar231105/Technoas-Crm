@@ -25,11 +25,28 @@ import { InvoicePreview } from './InvoicePreview.jsx'
 import { InvoiceReceiptPreview } from './InvoiceReceiptPreview.jsx'
 import { OrderPreview } from './OrderPreview.jsx'
 import { PrintshopOrderForm } from './PrintshopOrderForm.jsx'
+import { buildPdf } from './docExport.js'
 import '../../styles/printshop-forms.css'
 
 // Drag payload type for artworks dragged from the Lead Details "Artwork" panel
 // (must match ART_DRAG_MIME in LeadPanel.jsx).
 const ART_DRAG_MIME = 'application/x-decoinks-artwork'
+
+// Invoice par kitna bakaya hai.
+//
+// `balance_due` par bharosa nahi kiya ja sakta: Printshop use bharta hi nahi —
+// database ki saari 147 invoices par wo 0 hai, chahe total 308 ho aur mila kuch
+// bhi na ho. Us par lagi hui shart `!(Number(balance_due) > 0)` isliye hamesha
+// sach hoti thi aur har invoice "Paid - no link needed" dikhati thi, Draft bhi.
+// Total me se jitna mila utna ghata kar khud nikaalte hain.
+const dueOf = (inv) => {
+  const total = Number(inv?.total) || 0
+  const paid = Number(inv?.amount_paid) || 0
+  const stated = Number(inv?.balance_due)
+  return Number.isFinite(stated) && stated > 0 ? stated : Math.max(total - paid, 0)
+}
+const isPaid = (inv) => String(inv?.status || '') === 'Paid'
+  || (Number(inv?.total) > 0 && dueOf(inv) <= 0)
 
 const money = (n, cur = 'USD') => {
   const v = Number(n ?? 0) || 0
@@ -194,13 +211,9 @@ async function sendDocumentToChat({ conversationId, selector, baseName, caption,
   const jpeg = canvas.toDataURL('image/jpeg', 0.9)   // a document photo — JPEG is far smaller than PNG, so it uploads fast
   let dataBase64, fileName, fileType
   if (format === 'pdf') {
-    const { jsPDF } = await import('jspdf')
-    const iw = canvas.width, ih = canvas.height
-    const pdf = new jsPDF({ orientation: ih >= iw ? 'portrait' : 'landscape', unit: 'pt', format: 'a4' })
-    const pageW = pdf.internal.pageSize.getWidth(), pageH = pdf.internal.pageSize.getHeight()
-    const ratio = Math.min(pageW / iw, pageH / ih)   // fit the whole document onto one page, keeping its shape
-    const w = iw * ratio, h = ih * ratio
-    pdf.addImage(jpeg, 'JPEG', (pageW - w) / 2, 0, w, h)
+    // Fit to page width and paginate across as many pages as the document needs,
+    // so a long invoice comes through whole and readable — not shrunk onto one page.
+    const pdf = await buildPdf(canvas)
     // jsPDF's datauristring is `data:application/pdf;filename=…;base64,…` — the
     // server strips `data:<type>;base64,` and that extra `;filename=` left the
     // bytes corrupt, so the PDF never opened. Read the blob to a clean data URL.
@@ -551,7 +564,7 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
                 <span className="text-[11px] text-slate-500">{shortDate(inv.issue_date || inv.created_at)}</span>
                 {inv.quote_number && <span className="text-[11px] text-slate-400">from {inv.quote_number}</span>}
                 <span className="text-[12px] font-semibold text-slate-800">{money(inv.total, inv.currency)}</span>
-                {Number(inv.balance_due) > 0 && <span className="text-[11px] text-rose-600">due {money(inv.balance_due, inv.currency)}</span>}
+                {dueOf(inv) > 0 && <span className="text-[11px] text-rose-600">due {money(dueOf(inv), inv.currency)}</span>}
                 <div className="ml-auto flex shrink-0 gap-1.5">
                   <button onClick={() => openPreview(inv.id, 'short')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Short</button>
                   <button onClick={() => openPreview(inv.id, 'long')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Long</button>
@@ -645,7 +658,7 @@ function PaymentRow({ conversationId, invoice, notify, onChanged }) {
     try {
       await api.post('/api/meta/send', {
         conversationId,
-        text: `Here is the secure payment link for invoice ${invoice.invoice_number} (${money(invoice.balance_due || invoice.total, invoice.currency)}):\n${state.url}`,
+        text: `Here is the secure payment link for invoice ${invoice.invoice_number} (${money(dueOf(invoice) || invoice.total, invoice.currency)}):\n${state.url}`,
         clientTs: Date.now(),
         clientId: `paylink-${invoice.id}`,
       })
@@ -654,15 +667,15 @@ function PaymentRow({ conversationId, invoice, notify, onChanged }) {
     finally { setBusy(false) }
   }
 
-  const paid = invoice.status === 'Paid' || !(Number(invoice.balance_due) > 0)
+  const paid = isPaid(invoice)
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
       <span className="text-[12px] font-bold text-slate-800">{invoice.invoice_number}</span>
       <StatusChip status={invoice.status} />
       <span className="text-[12px] font-semibold text-slate-800">{money(invoice.total, invoice.currency)}</span>
-      {Number(invoice.balance_due) > 0
-        ? <span className="text-[11px] text-rose-600">due {money(invoice.balance_due, invoice.currency)}</span>
+      {dueOf(invoice) > 0
+        ? <span className="text-[11px] text-rose-600">due {money(dueOf(invoice), invoice.currency)}</span>
         : <span className="text-[11px] font-semibold text-emerald-600">settled</span>}
 
       <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">

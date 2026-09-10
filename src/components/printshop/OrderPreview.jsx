@@ -15,6 +15,7 @@
 import { useEffect, useState } from 'react'
 import { printshop } from '../../lib/printshop.js'
 import { scopeCss } from './scopeCss.js'
+import { downloadPdf } from './docExport.js'
 
 // ── Helpers (ported verbatim) ───────────────────────────────────────────────
 const fmt = (n) => '$' + Number(n ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -268,6 +269,14 @@ export function OrderPreview({ orderId, order: given, onClose, notify, embedded 
   const [invoice, setInvoice] = useState(null)
   const [orderArtworks, setOrderArtworks] = useState([])
   const [loading, setLoading] = useState(!given)
+  const [downloading, setDownloading] = useState(false)
+  const handleDownload = async () => {
+    if (downloading) return
+    setDownloading(true)
+    try { await downloadPdf('.ps-order-print', `SalesOrder-${order?.order_number || ''}`) }
+    catch (e) { notify?.(e?.message || 'Could not build the PDF', 'error') }
+    finally { setDownloading(false) }
+  }
 
   const id = order?.id ?? orderId
 
@@ -362,7 +371,7 @@ export function OrderPreview({ orderId, order: given, onClose, notify, embedded 
     <div className="ps-order-print">
       <style>{SCOPED_CSS}</style>
       {!embedded && onClose && <button className="back-btn no-print" onClick={onClose}>← Back</button>}
-      {!embedded && <button className="print-btn no-print" onClick={() => window.print()}>🖨️ Download / Print PDF</button>}
+      {!embedded && <button className="print-btn no-print" onClick={handleDownload} disabled={downloading}>{downloading ? '⏳ Preparing…' : '🖨️ Download PDF'}</button>}
 
       <div className="page">
 
