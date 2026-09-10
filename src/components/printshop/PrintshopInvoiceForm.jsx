@@ -141,7 +141,10 @@ export function PrintshopInvoiceForm({
     if (quote.estimated_shipping) setShippingCharges(Number(quote.estimated_shipping))
     if (quote.rush_services) setRushServices(Number(quote.rush_services))
     if (quote.payment_method) setPaymentMethod(normalizePaymentMethod(quote.payment_method))
-    if (quote.payment_terms) setPaymentTerms(quote.payment_terms)
+    // The invoice defaults to Advance (this is an advance-first shop). The quote
+    // form's own default is "Due on Receipt", so only carry the quote's terms over
+    // when the user deliberately picked something else there — otherwise keep Advance.
+    if (quote.payment_terms && quote.payment_terms !== 'Due on Receipt') setPaymentTerms(quote.payment_terms)
     if (quote.currency) {
       const match = CURRENCY_OPTIONS.find((c) => c.startsWith(`${quote.currency} `))
       if (match) setCurrency(match)
