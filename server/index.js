@@ -3,6 +3,8 @@ import cors from 'cors'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { getAll, findById, insert, update, remove, getSetting, setSetting, deleteSetting, flush, query as dbQuery, getClient as getDbClient } from './db.js'
+import { startCrmEventBridge, crmEventSettings, setCrmEventSettings, crmDueLeads } from './crm-events.js'
+import { startPaymentConvert, paymentConvertSettings, setPaymentConvertSettings, duePayments } from './payment-convert.js'
 import pdfParse from 'pdf-parse'
 import mammoth from 'mammoth'
 import { spawn } from 'node:child_process'
@@ -11,6 +13,7 @@ import { MetaClient } from './meta.js'
 import { QdrantClient, qdrantConfigured } from './qdrant.js'
 import { aiConfigured, anthropicConfigured, groqConfigured, aiModels, chatModels, providerOf, embed, chatJSON, chatText, chatMessages, getUsageStats } from './ai.js'
 import { ORDER_SUMMARY_SYSTEM } from './order-summary-prompt.js'
+import { linkPreview, assertPublicUrl } from './link-preview.js'
 // Model used for AI-generated customer replies. Groq (fast+cheap) if configured, else gpt-5.5.
 // Chat ki AI reply suggestions. Override with REPLY_MODEL in server/.env.
 const REPLY_MODEL = () => process.env.REPLY_MODEL || 'gpt-5.5'
@@ -106,15 +109,15 @@ async function bumpOsCount(cid) {
   return next
 }
 import { profileFromTranscript } from './build-profiles.js'
-import { captureSourceArtworks, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, startThumbnailSweep, folderForConversation, vaultThumb, vaultWeb, safeVaultPath } from './artwork-capture.js'
+import { captureSourceArtworks, storeArtwork, storeArtworkBytes, listArtworks, getArtworkFile, getArtworkFileByName, listClientFiles, routeFile, startUploadWorker, startShareWorker, startBackfillWorker, startAutoClassifier, leadArtworks, leadArtworkThumb, leadArtworkWeb, startThumbnailSweep, folderForConversation, vaultThumb, vaultWeb, safeVaultPath } from './artwork-capture.js'
 import { vaultAssetsForFolder } from './artwork-vault.js'
 import { getLeadBundle, saveField as saveLeadField, extractFields as extractLeadFields, backfillOrderConversations, getLeadScore, completeLead, FIELD_SECTION, saveFieldAudit } from './lead-panel.js'
-import { listStyles, getStyle } from './catalog.js'
+import { listStyles, getStyle, getStyleSheet } from './catalog.js'
 import { generateDocument, documentStatus } from './documents.js'
-import { cwEnabled, cwShadowMode, cwSendEnabled, cwStoreShadow, cwSendMessage, cwSendToPsid, cwSendFileToPsid, cwConvForPsid, cwShadowStats, cwReconcile, startChatwootReconcile, cwInstagramConversations, cwContactAvatars, cwDeleteMessage } from './chatwoot.js'
-import { tmConfigured, tmBaseUrl, tmHealth, tmStats, tmListTasks, tmCreateTask, tmUsers, tmTask, tmTransition, tmComment, tmRemind, tmNotifications } from './taskmgmt.js'
+import { cwEnabled, cwShadowMode, cwSendEnabled, cwStoreShadow, cwSendMessage, cwSendToPsid, cwSendFileToPsid, cwConvForPsid, cwShadowStats, cwReconcile, startChatwootReconcile, cwInstagramConversations, cwContactAvatars, cwContactNames, cwDeleteMessage, cwOutgoingStatuses, cwSourceIdFor } from './chatwoot.js'
+import { tmConfigured, tmBaseUrl, tmHealth, tmStats, tmListTasks, tmCreateTask, tmUsers, tmTask, tmTransition, tmComment, tmRemind, tmNotifications, tmPerson, tmAs, tmSsoConfigured, tmSetCrmTemplates } from './taskmgmt.js'
 import { startDecoinksEventBridge } from './decoinks-events.js'
-import { randomUUID, createHash } from 'node:crypto'
+import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { nextcloudWebhook } from './nextcloud-webhook.js'
 
 const PORT = process.env.PORT || 3001
@@ -128,7 +131,11 @@ const app = express()
 // Dynamic CRM data ko conditionally cache karne ka koi faayda hai bhi nahi.
 app.set('etag', false)
 app.use(cors())
-app.use(express.json({ limit: '25mb' }))   // large enough for base64 file uploads in the AI assistant
+app.use(express.json({ limit: '25mb', verify: (req, _res, buf) => {
+  // Meta ka webhook raasta login se bahar hai (Meta ko khula HTTPS endpoint chahiye),
+  // is liye uske har event ka signature parkha jata hai — aur uske liye asli bytes chahiye.
+  if (String(req.originalUrl || '').startsWith('/api/webhooks/meta')) req.rawBody = buf
+} }))   // large enough for base64 file uploads in the AI assistant
 
 function authRequired(req, res, next) {
   const header = req.headers.authorization || ''
@@ -451,6 +458,32 @@ const permsHas = (perms, key) => perms.includes('*') || perms.includes(key)
 function reqCan(req, key) { return permsHas(permsForUser(req.user?.id), key) }
 function requirePerm(key) { return (req, res, next) => reqCan(req, key) ? next() : res.status(403).json({ error: `Not allowed — missing permission: ${key}` }) }
 
+// ── Cold Lead ───────────────────────────────────────────────────────────────
+// Ye tag chat ko sab se chhupa deta hai. Dekhne walon ki fehrist role se alag
+// hai kyunki Admin ke paas `*` hota hai — kisi bhi nayi cap se saare Admin
+// shaamil ho jate, jo is tag ka maqsad hi khatm kar deta.
+const COLD_FLAG = 'cold-lead'
+// Pehli baar kis ko mile — us ke baad fehrist Settings se chalti hai.
+const COLD_SEED_EMAILS = ['hassaandhankwala@gmail.com', 'adil@technocas.com']
+function getColdViewers() {
+  let ids = getSetting('cold_lead_viewers')
+  if (!Array.isArray(ids)) {
+    ids = getAll('users')
+      .filter((u) => COLD_SEED_EMAILS.includes(String(u.email || '').trim().toLowerCase()))
+      .map((u) => String(u.id))
+    setSetting('cold_lead_viewers', ids)
+  }
+  return ids.map(String)
+}
+const canSeeCold = (req) => getColdViewers().includes(String(req.user?.id || '_'))
+const isColdConv = (c) => Array.isArray(c?.tags) && c.tags.includes(COLD_FLAG)
+// Tag ki ta'reef (naam aur rang) ek baar bana do — warna chip par sirf id dikhti hai.
+function ensureColdFlag() {
+  const flags = getSetting('customer_flags') || []
+  if (flags.some((f) => f.id === COLD_FLAG)) return
+  setSetting('customer_flags', [...flags, { id: COLD_FLAG, name: 'Cold Lead', color: '#0284c7' }])
+}
+
 // ── Chat assignment (admin assigns a conversation to a sales agent) ──────────
 // Store: settings key `chat_assignments` = { [conversationId]: userId }. No new table
 // (restricted DB role safe — jaise flags/roles). Jinke paas cap:view_all_chats NAHI, wo
@@ -462,19 +495,25 @@ const asIds = (v) => Array.isArray(v) ? v.map(String) : (v == null || v === '' ?
 const assigneesOf = (cid) => asIds(getAssignments()[String(cid)])
 // user is jis conversation ko access kar sakta hai? (view_all_chats waale sab; warna sirf apni assigned)
 function canAccessConv(req, cid) {
+  // Cold lead sab se pehle — ye cap:view_all_chats se bhi upar hai, warna har
+  // manager use khol leta aur chhupane ka koi matlab na rehta.
+  if (isColdConv(findById('conversations', cid)) && !canSeeCold(req)) return false
   if (reqCan(req, 'cap:view_all_chats')) return true
   return assigneesOf(cid).includes(String(req.user?.id || '_'))
 }
 // route guard — non-view-all user doosre ki chat na khol sake (403)
 function requireConvAccess(cid, req, res) {
   if (canAccessConv(req, cid)) return true
+  // Wajah nahi batai jati: "ye cold lead hai" kehna bhi us ke hone ki khabar hai.
   res.status(403).json({ error: 'This chat is not assigned to you' })
   return false
 }
 // login/me responses me role + permissions bhejo (frontend UI gating ke liye)
 function authPayload(user) {
   const role = roleById(user.role) || roleById('agent')
-  return { id: user.id, email: user.email, name: user.name, role: user.role, roleName: role?.name || user.role, permissions: role?.permissions || [] }
+  return { id: user.id, email: user.email, name: user.name, role: user.role, roleName: role?.name || user.role, permissions: role?.permissions || [],
+    // Role se nahi nikalta, is liye alag bhejna parta hai.
+    coldViewer: getColdViewers().includes(String(user.id)) }
 }
 const slugRole = (s) => String(s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
 
@@ -512,6 +551,21 @@ app.delete('/api/roles/:id', authRequired, requirePerm('cap:manage_roles'), (req
   res.json({ ok: true })
 })
 
+// Cold lead chhupane ki shart generic CRUD par bhi lagti hai: `conversations`
+// aur `leads` dono wahan se guzarte hain, aur lead par wahi naam likha hota hai
+// jo chat par. Ek hi baar cold ids ka set banta hai, phir dono jagah wahi.
+function coldHiddenIds(req) {
+  if (canSeeCold(req)) return null                       // sab dikhega
+  const ids = new Set()
+  for (const c of getAll('conversations')) if (isColdConv(c)) ids.add(String(c.id))
+  return ids
+}
+// Row ka us conversation se rishta — chat khud, ya lead jo us par lagi hai.
+const rowConvId = (resource, r) =>
+  resource === 'conversations' ? String(r?.id ?? '')
+    : resource === 'leads' ? String(r?.conversation_id ?? '')
+    : ''
+
 // ============================================================
 // Generic CRUD
 // ============================================================
@@ -526,12 +580,21 @@ function crud(resource, table, { searchFields = [] } = {}) {
       const q = String(search).toLowerCase()
       rows = rows.filter(r => searchFields.some(f => String(r[f] || '').toLowerCase().includes(q)))
     }
+    if (resource === 'conversations' || resource === 'leads') {
+      const hidden = coldHiddenIds(req)
+      if (hidden?.size) rows = rows.filter((r) => !hidden.has(rowConvId(resource, r)))
+    }
     res.json(rows)
   })
 
   app.get(`/api/${resource}/:id`, authRequired, (req, res) => {
     const row = findById(table, req.params.id)
     if (!row) return res.status(404).json({ error: `${resource} not found` })
+    if (resource === 'conversations' || resource === 'leads') {
+      const hidden = coldHiddenIds(req)
+      // 404, 403 nahi: "ye mana hai" kehna bhi us chat ke hone ki khabar hai.
+      if (hidden?.has(rowConvId(resource, row))) return res.status(404).json({ error: `${resource} not found` })
+    }
     res.json(row)
   })
 
@@ -543,6 +606,15 @@ function crud(resource, table, { searchFields = [] } = {}) {
   })
 
   app.patch(`/api/${resource}/:id`, authRequired, (req, res) => {
+    // Cold Lead tag sirf fehrist wale laga ya utaar sakte hain. Utarna hi
+    // "wapis sab ko dikhao" hai, is liye dono taraf wahi shart.
+    if (resource === 'conversations' && Array.isArray(req.body?.tags)) {
+      const was = isColdConv(findById('conversations', req.params.id))
+      const now = req.body.tags.includes(COLD_FLAG)
+      if (was !== now && !canSeeCold(req)) {
+        return res.status(403).json({ error: 'Only the Cold Lead owners can add or remove this tag' })
+      }
+    }
     const row = update(table, req.params.id, req.body || {})
     if (!row) return res.status(404).json({ error: `${resource} not found` })
     res.json(row)
@@ -573,13 +645,15 @@ app.get('/api/inbox', authRequired, (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 6000)
   const LIST = ['id','name','company','phone','channel','channel_bg','avatar','avatar_bg','avatar_url','initials',
     'list_preview','list_time','last_ts','last_dir','last_out_ts','last_in_ts','first_ts','unread','tags',
-    'status','status_bg','status_icon','assigned_to','bookmarked','created_at','meta_recipient_id','customer_id','lead_id','stage','ad_referral','ad_referral_dismissed']
+    'status','status_bg','status_icon','assigned_to','bookmarked','created_at','meta_recipient_id','customer_id','lead_id','stage','ad_referral','ad_referral_dismissed','from_ad','from_ad_at']
   const cts = (c) => Number(c.last_ts) || (c.created_at ? Date.parse(c.created_at) : 0) || 0
   let convs = getAll('conversations')
   // Sirf assigned chats — jinke paas cap:view_all_chats nahi (sales agent), unhe apni hi dikhein.
   const seeAll = reqCan(req, 'cap:view_all_chats')
   const assignments = getAssignments()
   if (!seeAll) { const uid = String(req.user?.id || '_'); convs = convs.filter((c) => asIds(assignments[String(c.id)]).includes(uid)) }
+  // Cold lead — fehrist me jo nahi, use ye chat list me milti hi nahi.
+  if (!canSeeCold(req)) convs = convs.filter((c) => !isColdConv(c))
   // `convs` yahan tak access-filtered hai (agent: sirf assigned). Ab search se narrow karo.
   const accessible = convs
   let filtered = q ? accessible.filter((c) => `${c.name || ''} ${c.company || ''} ${c.phone || ''} ${c.list_preview || ''}`.toLowerCase().includes(q)) : accessible
@@ -594,7 +668,21 @@ app.get('/api/inbox', authRequired, (req, res) => {
     const pc = accessible.find((c) => String(c.id) === pin)
     if (pc) light.unshift(toLight(pc))
   }
-  res.json({ conversations: light, total, returned: light.length, q: q || null, scoped: !seeAll })
+
+  // List badli na ho to dobara mat bhejo.
+  //
+  // Ye list har 5 second chalti hai, har agent ke liye, aur 2,554 chats par 1.8 MB
+  // banti hai. Zyadatar baar us me kuch badla hi nahi hota — phir bhi har baar
+  // poori utarti thi, browser me parse hoti thi, aur 2,554 rows dobara render hote
+  // the. Ek connection usi me laga rehta tha aur CPU bhi wahin jata tha.
+  //
+  // Ab client apni pichhli nishani bhejta hai. Wahi ho to jawab do line ka hai.
+  // Banane ka kaam (~47 ms) phir bhi hota hai — badla kya hai ye jaane bina bataya
+  // nahi ja sakta — magar tarne wali cheez transfer aur render hai, wahi bachti hai.
+  const payload = { conversations: light, total, returned: light.length, q: q || null, scoped: !seeAll }
+  const sig = createHash('sha1').update(JSON.stringify(payload)).digest('hex').slice(0, 16)
+  if (req.query.sig && req.query.sig === sig) return res.json({ unchanged: true, sig, total })
+  res.json({ ...payload, sig })
 })
 
 // Inbox summary counts — spam / done / followup / unread etc. (ek call). Agent ke liye
@@ -656,7 +744,33 @@ app.post('/api/conversations/:id/assign', authRequired, requirePerm('cap:assign_
 const slug = (s) => String(s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
 const getFlags = () => getSetting('customer_flags') || []
 
-app.get('/api/flags', authRequired, (req, res) => res.json(getFlags()))
+app.get('/api/flags', authRequired, (req, res) => {
+  ensureColdFlag()
+  // Jis ko ijazat nahi, use Cold Lead ki ta'reef bhi nahi jati — na chip ke
+  // menu me, na Manage Flags me, na tag se chhanne wale dropdown me. Us ke
+  // liye ye tag hai hi nahi.
+  const flags = getFlags()
+  res.json(canSeeCold(req) ? flags : flags.filter((f) => f.id !== COLD_FLAG))
+})
+
+// Kaun cold leads dekh sakta hai. Fehrist sirf wahi badal sakte hain jo khud
+// us me hain — yani ye haq sirf andar se aage barhta hai, bahar se nahi.
+app.get('/api/cold-lead-viewers', authRequired, (req, res) => {
+  const ids = getColdViewers()
+  res.json({ ids, me: canSeeCold(req) })
+})
+app.put('/api/cold-lead-viewers', authRequired, async (req, res) => {
+  if (!canSeeCold(req)) return res.status(403).json({ error: 'Not allowed' })
+  const want = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : []
+  const valid = new Set(getAll('users').map((u) => String(u.id)))
+  let ids = [...new Set(want)].filter((id) => valid.has(id))
+  // Khud ko nikalna mana — warna aakhri shakhs nikal kar fehrist khali kar
+  // sakta hai aur phir koi bhi use dobara nahi bana sakta.
+  if (!ids.includes(String(req.user.id))) ids = [String(req.user.id), ...ids]
+  setSetting('cold_lead_viewers', ids)
+  await flush()
+  res.json({ ids, me: true })
+})
 
 app.post('/api/flags', authRequired, (req, res) => {
   const name = String(req.body?.name || '').trim()
@@ -681,6 +795,8 @@ app.patch('/api/flags/:id', authRequired, (req, res) => {
 })
 
 app.delete('/api/flags/:id', authRequired, (req, res) => {
+  // Cold Lead sirf naam ka tag nahi — us ke saath chhupane ka amal juda hai.
+  if (req.params.id === COLD_FLAG) return res.status(400).json({ error: 'Cold Lead cannot be deleted' })
   const flags = getFlags()
   if (!flags.some((f) => f.id === req.params.id)) return res.status(404).json({ error: 'flag not found' })
   setSetting('customer_flags', flags.filter((f) => f.id !== req.params.id))
@@ -697,10 +813,34 @@ app.delete('/api/flags/:id', authRequired, (req, res) => {
 // ============================================================
 // Messages nested under a conversation
 // ============================================================
+// Ek chat ke messages — TUKDON me.
+//
+// Pehle yahan koi had thi hi nahi: poori chat ek saath jaati thi. Jaysin Julios ki
+// chat 1,664 messages ki hai (~1.7 MB), aur panel har 2 second me use dobara maangta
+// tha — browser ka CPU usi me lag jaata tha aur cursor tak atak jaata tha.
+//
+//   ?limit=40            -> sabse NAYE 40 (purane se naye ki tarteeb me)
+//   ?before=<ts>&limit=40 -> us se purane 40 (upar scroll karne par)
+//   ?after=<ts>           -> us ke baad wale (poll — aam taur par khaali)
+//
+// Jawab hamesha ek saada array hai, jaisa pehle tha.
 app.get('/api/conversations/:id/messages', authRequired, (req, res) => {
   if (!requireConvAccess(req.params.id, req, res)) return
-  const msgs = getAll('messages').filter(m => m.conversation_id === req.params.id)
-  res.json(msgs)
+  const all = getAll('messages')
+    .filter((m) => m.conversation_id === req.params.id)
+    .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0))
+
+  const after = req.query.after !== undefined ? Number(req.query.after) : null
+  if (after !== null && Number.isFinite(after)) {
+    return res.json(all.filter((m) => (Number(m.ts) || 0) > after))
+  }
+
+  const limit = Math.min(Math.max(Number(req.query.limit) || 40, 1), 500)
+  const before = req.query.before !== undefined ? Number(req.query.before) : null
+  const pool = (before !== null && Number.isFinite(before))
+    ? all.filter((m) => (Number(m.ts) || 0) < before)
+    : all
+  res.json(pool.slice(-limit))
 })
 
 // Export a whole conversation (text + images + timeline) as a REAL Word .docx.
@@ -1378,6 +1518,14 @@ async function tryRefreshMetaToken() {
   finally { metaRefreshing = false }
 }
 
+// "Messenger user" / "Instagram user" koi naam nahi — sirf jagah rakhne wala lafz hai,
+// jo tab lagta hai jab Meta se naam na mile. Asli naam Chatwoot se baad me aata hai
+// (syncNamesFromShadow), is liye inhe hamesha badla ja sakta hai.
+const PLACEHOLDER_NAMES = new Set(['Messenger user', 'Instagram user'])
+const isPlaceholderName = (n) => !n || PLACEHOLDER_NAMES.has(String(n).trim())
+const initialsOf = (name) => String(name || '').split(/\s+/).filter(Boolean)
+  .map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?'
+
 // Build (and persist) a conversation for an incoming/looked-up Meta sender.
 async function upsertMetaConversation(channel, senderId, profile = {}) {
   const prefix = channel === 'Instagram' ? 'ig' : 'fb'
@@ -1626,13 +1774,21 @@ app.post('/api/meta/send', authRequired, async (req, res) => {
         hasImage: !!req.body.replyTo.hasImage,
       } : undefined,
     })
-    if (conv) update('conversations', conv.id, { list_preview: text, list_time: nowTime(), last_ts: Date.now(), last_dir: 'out', last_out_ts: Date.now() })
+    if (via === 'chatwoot' && result?.id) linkMetaMid(msg.id, result.chatwoot_conversation_id, result.id).catch(() => {})
+    // Jawab chala gaya to nishaan wahin hat jaye — sab agents ke liye, foran.
+    if (conv) update('conversations', conv.id, { list_preview: text, list_time: nowTime(), last_ts: Date.now(), last_dir: 'out', last_out_ts: Date.now(), unread: 0 })
     broadcast({ type: 'message', conversationId: msg.conversation_id, message: msg })
     res.json({ ok: true, via, message: msg, result })
   } catch (e) {
     res.status(e.status || 500).json({
       error: e.message, body: e.body,
-      hint: (e.code === 10 || e.subcode === 2018278)
+      // Meta ka code 10 ek se zyada baaton par aata hai, aur hum sab ko 24-ghante
+      // wali window keh dete the. Ek naye customer par wo jhoot ban jata tha:
+      // agent ko "customer ko pehle likhna hoga" dikhta, jab ke customer ne abhi
+      // likha hi tha — aur wo asal wajah dhoondhna chhod deta.
+      hint: /not admins, developers or testers|pages_messaging/i.test(String(e.body ? JSON.stringify(e.body) : e.message))
+        ? 'Meta app abhi review me hai, isliye seedha Meta se sirf app ke apne logon ko bheja ja sakta hai. Yeh message Chatwoot se jana chahiye tha — naye customer ki conversation map hone me chand lamhe lagte hain. Retry dabaiye.'
+        : (e.code === 10 || e.subcode === 2018278)
         ? 'Outside the 24-hour messaging window — the customer must message you first.'
         : (e.status === 404 && transport === 'chatwoot')
         ? 'Chatwoot ne is customer ki conversation abhi map nahi ki — reconcile chalne dein ya customer ka naya message aane par dobara try karein.'
@@ -1682,6 +1838,7 @@ app.post('/api/meta/send-file', authRequired, async (req, res) => {
       attachments: [{ type: isImg ? 'image' : 'file', url: null, name: artworkNo || fileName }],
       time: nowTime(), ts: Number(req.body?.clientTs) || Date.now(), via, agent: agentName(req),
     })
+    if (via === 'chatwoot' && result?.id) linkMetaMid(msg.id, result.chatwoot_conversation_id, result.id).catch(() => {})
     if (conv) update('conversations', conv.id, { list_preview: isImg ? '📷 Photo' : `📎 ${fileName}`, list_time: nowTime(), last_ts: Date.now(), last_dir: 'out', last_out_ts: Date.now() })
     broadcast({ type: 'message', conversationId: msg.conversation_id, message: msg })
     res.json({ ok: true, via, message: msg })
@@ -1884,6 +2041,27 @@ async function syncMetaConversations() {
       try { data = await fetchConvos(platform) }
       catch (e) { console.warn(`[meta sync ${platform}] ${e.message}`); continue }
 
+      // Dedup ke liye saare message ek baar Set me (neeche har Meta message par poore 86k
+      // messages me do baar dhoondhna padta tha — har 5 second, ~1,250 messages).
+      const known = new Set()
+      const byId = new Map()
+      for (const x of getAll('messages')) {
+        known.add(`id|${x.id}`)
+        byId.set(String(x.id), x)
+        if (x.mid) known.add(`mid|${x.conversation_id}|${x.mid}`)
+      }
+      // Saved tasveer ka Facebook link (oe = expiry, hex seconds) 3 din se kam bacha ho, ya
+      // tasveeron ki ginti badli ho — tabhi naya link likho. Warna purana message mat chhuo.
+      const attsNeedRefresh = (oldA, newA) => {
+        const a = Array.isArray(oldA) ? oldA : [], b = Array.isArray(newA) ? newA : []
+        if (a.length !== b.length) return true
+        const soon = Date.now() + 3 * 24 * 3600 * 1000
+        return a.some((x) => {
+          const oe = x?.url ? /[?&]oe=([0-9a-f]+)/i.exec(x.url) : null
+          return !!oe && parseInt(oe[1], 16) * 1000 < soon
+        })
+      }
+
       for (const c of (data?.data || [])) {
         const parts = c.participants?.data || []
         const other = parts.find(p => String(p.id) !== pageId && String(p.id) !== igId) || parts[0]
@@ -1902,6 +2080,7 @@ async function syncMetaConversations() {
         const msgs = (c.messages?.data || []).slice().reverse() // oldest → newest
         let lastText = conv.list_preview, lastTime = conv.list_time, lastDir = conv.last_dir, added = false
         let lastOutTs = conv.last_out_ts || 0, lastInTs = conv.last_in_ts || 0
+        let newIn = 0                   // customer ke naye message — inhi par nishaan lagta hai
         for (const m of msgs) {
           const fromId = String(m.from?.id || '')
           const dir = (fromId === pageId || fromId === igId) ? 'out' : 'in'
@@ -1914,6 +2093,14 @@ async function syncMetaConversations() {
           // OUTGOING (Meta Business Suite / AI se bheja) bhi ab CRM mein aata hai, taaki agent ke
           // bheje replies bhi dikhein. CRM-se-bheje (Chatwoot) ka echo duplicate na bane: mid ya
           // (same conv + same text + ~15 min) se dedup.
+          // Pehle se saved (id/mid) — dobara save NAHI. Har save 86k messages chhaanta tha aur
+          // auto-tag, artwork capture, Qdrant sab dobara chalte the. Poller har cycle ~1,250 purane
+          // messages ke saath yahi karta tha, aur backend har 10-20 second 9-15 second tak ruk jata tha.
+          if (known.has(`id|${m.id}`) || known.has(`mid|${convId}|${m.id}`)) {
+            const old = byId.get(String(m.id))
+            if (old && ((txt && (old.text || '') !== txt) || attsNeedRefresh(old.attachments, atts))) update('messages', old.id, { text: txt || old.text, attachments: atts })
+            continue
+          }
           if (dir === 'out') {
             const k = knownOutgoing(convId, m.id, txt, ts, atts.length > 0)
             if (k?.skip) continue
@@ -1926,13 +2113,12 @@ async function syncMetaConversations() {
           }
 
           // INCOMING — dedup id/mid se (warna poller dobara insert karke duplicate + order scramble kare).
-          const exists = findById('messages', m.id) || getAll('messages').find((x) => x.mid === m.id && x.conversation_id === convId)
           const stored = saveMessage({ id: m.id, mid: m.id, conversation_id: convId, dir, text: txt, attachments: atts, time: fmtTimeFromISO(m.created_time), ts, via: 'meta' })
-          if (!exists) {
-            added = true; newMessages++
-            lastText = stored.text || attachPreview(atts); lastTime = stored.time; lastDir = dir
-            broadcast({ type: 'message', conversationId: convId, message: stored })
-          }
+          known.add(`id|${m.id}`); known.add(`mid|${convId}|${m.id}`); byId.set(String(stored.id), stored)
+          added = true; newMessages++
+          if (dir === 'in') newIn++          // customer ka naya message
+          lastText = stored.text || attachPreview(atts); lastTime = stored.time; lastDir = dir
+          broadcast({ type: 'message', conversationId: convId, message: stored })
         }
         // Track last-activity timestamp so the inbox can sort newest-first.
         const lastTs = c.updated_time ? Date.parse(c.updated_time) : (conv.last_ts || null)
@@ -1940,6 +2126,13 @@ async function syncMetaConversations() {
         if (lastOutTs && lastOutTs !== conv.last_out_ts) patch.last_out_ts = lastOutTs
         if (lastInTs && lastInTs !== conv.last_in_ts) patch.last_in_ts = lastInTs
         if (added) { patch.list_preview = lastText; patch.list_time = lastTime; patch.last_dir = lastDir }
+        // Nishaan us baat par lagta hai ke customer ka message be-jawab hai.
+        // Isliye sab se nayi baat dekhi jati hai: agar aakhri message HAMARA hai
+        // to jawab ja chuka — chahe kisi ne CRM se diya ho, Meta se, ya Chatwoot
+        // se — aur nishaan hat jata hai. Pehle wo sirf chat KHOLNE par hatta tha,
+        // isliye jawab de dene ke baad bhi badge laga rehta tha.
+        if (lastOutTs && lastOutTs >= lastInTs) patch.unread = 0
+        else if (newIn) patch.unread = (findById('conversations', convId)?.unread || 0) + newIn
         const updated = update('conversations', convId, patch)
         if (updated && (added || updated.last_ts !== conv.last_ts)) {
           broadcast({ type: 'conversation', conversation: updated })
@@ -1959,6 +2152,15 @@ async function promoteInstagramFromShadow() {
   let convs
   try { convs = await cwInstagramConversations() } catch (e) { console.warn('[ig promote] fetch:', e.message); return { promoted: 0, newMsgs: 0 } }
   const deleted = new Set(getSetting('deleted_conversations') || [])
+  // Dedup ke liye saare message ek baar Set me. Pehle har Chatwoot message par poore
+  // 86k messages me DO baar ek-ek karke dhoondha jata tha (findById + find) — ~3,000
+  // Instagram messages × 172k tulna har 2 minute. Us beech backend ~14 second tak
+  // ruka rehta tha aur har agent ki chat, inbox aur leads request wahin atak jaati.
+  const known = new Set()
+  for (const x of getAll('messages')) {
+    known.add(`id|${x.id}`)
+    if (x.mid) known.add(`mid|${x.conversation_id}|${x.mid}`)
+  }
   let promoted = 0, newMsgs = 0
   for (const c of convs) {
     if (!c.igsid) continue                                  // reply routing ke liye igsid zaroori
@@ -1969,9 +2171,11 @@ async function promoteInstagramFromShadow() {
     ensureLeadForConversation(conv); ensureCustomerForConversation(conv)
     let lastText = conv.list_preview, lastTime = conv.list_time, lastDir = conv.last_dir, added = false
     let lastOutTs = conv.last_out_ts || 0, lastInTs = conv.last_in_ts || 0, lastTs = conv.last_ts || 0
+    let newIn = 0                     // customer ke naye message — inhi par nishaan lagta hai
     for (const m of (c.messages || [])) {
       const mid = String(m.mid)
-      if (findById('messages', mid) || getAll('messages').find((x) => x.mid === mid && x.conversation_id === convId)) continue   // dedup
+      if (known.has(`id|${mid}`) || known.has(`mid|${convId}|${mid}`)) continue   // dedup
+      known.add(`id|${mid}`); known.add(`mid|${convId}|${mid}`)
       let atts = []
       try { atts = Array.isArray(m.atts) ? m.atts : (m.atts ? JSON.parse(m.atts) : []) } catch { atts = [] }
       // Har image ko ek stable `name` do (FB "image-<id>" jaisa) — isse chat + Files tab PG copy
@@ -1985,12 +2189,22 @@ async function promoteInstagramFromShadow() {
       added = true; newMsgs++
       if (dir === 'out' && ts > lastOutTs) lastOutTs = ts
       else if (dir === 'in' && ts > lastInTs) lastInTs = ts
+      if (dir === 'in') newIn++
       if (ts > lastTs) lastTs = ts
       lastText = stored.text || attachPreview(atts); lastTime = stored.time; lastDir = dir
       broadcast({ type: 'message', conversationId: convId, message: stored })
     }
     if (added) {
-      const updated = update('conversations', convId, { last_ts: lastTs, last_out_ts: lastOutTs, last_in_ts: lastInTs, list_preview: lastText, list_time: lastTime, last_dir: lastDir })
+      // Customer ne likha hai to chat par nishaan lag jaye, jaise Meta me lagta hai.
+      // Ye ginti pehle sirf purane ManyChat raste me barhti thi, jo ab chalta hi
+      // nahi — isliye Facebook aur Instagram ke message chup-chaap aate the.
+      //
+      // Aur agar aakhri message hamara hai to nishaan hat jata hai: jawab ja chuka,
+      // chahe kisi bhi agent ne kahin se bhi diya ho.
+      const patch = { last_ts: lastTs, last_out_ts: lastOutTs, last_in_ts: lastInTs, list_preview: lastText, list_time: lastTime, last_dir: lastDir }
+      if (lastOutTs && lastOutTs >= lastInTs) patch.unread = 0
+      else if (newIn) patch.unread = (findById('conversations', convId)?.unread || 0) + newIn
+      const updated = update('conversations', convId, patch)
       if (updated) broadcast({ type: 'conversation', conversation: updated })
     }
   }
@@ -2018,6 +2232,38 @@ async function syncAvatarsFromShadow() {
   if (set) console.log(`🖼️  customer DPs set: ${set}`)
   return { set }
 }
+
+// Ek jagah — conversation, uska lead aur uska customer, teenon par naya naam.
+function applyRealName(convId, name) {
+  const clean = String(name || '').trim()
+  if (!clean || isPlaceholderName(clean)) return false
+  const conv = findById('conversations', convId)
+  if (!conv || !isPlaceholderName(conv.name)) return false   // asli naam par haath nahi lagta
+  const initials = initialsOf(clean)
+  const updated = update('conversations', convId, { name: clean, initials })
+  if (updated) broadcast({ type: 'conversation', conversation: updated })
+  if (findById('leads', convId)) update('leads', convId, { name: clean, initials })
+  const custId = `cust:${convId}`
+  if (findById('customers', custId)) update('customers', custId, { name: clean, initials })
+  return true
+}
+
+// Customer ka naam — DP ki tarah, Chatwoot se baad me aa kar baith jata hai.
+// Sirf un par chalta hai jin ka naam abhi "Messenger user" / "Instagram user" hai.
+async function syncNamesFromShadow() {
+  if (!cwEnabled()) return { set: 0 }
+  let rows
+  try { rows = await cwContactNames() } catch (e) { console.warn('[names]', e.message); return { set: 0 } }
+  let set = 0
+  for (const { psid, name } of rows) {
+    if (!psid || !name) continue
+    for (const prefix of ['fb', 'ig']) {
+      if (applyRealName(`${prefix}:${psid}`, name)) set++
+    }
+  }
+  if (set) console.log(`🏷️  customer names set: ${set}`)
+  return { set }
+}
 let igPromoteOn = false
 function startInstagramPromote(intervalMs = 2 * 60 * 1000) {
   if (igPromoteOn || !cwEnabled()) return
@@ -2025,6 +2271,7 @@ function startInstagramPromote(intervalMs = 2 * 60 * 1000) {
   const tick = () => {
     promoteInstagramFromShadow().catch((e) => console.warn('[ig promote]', e.message))
     syncAvatarsFromShadow().catch((e) => console.warn('[avatars]', e.message))
+    syncNamesFromShadow().catch((e) => console.warn('[names]', e.message))
   }
   setTimeout(tick, 20000)          // boot ke ~20s baad (data load hone ke baad)
   setInterval(tick, intervalMs)    // phir har 2 min (reconcile shadow bharता hai, ye promote + DP karta hai)
@@ -2060,6 +2307,48 @@ const REACTION_EMOJI = { love: '❤️', like: '👍', haha: '😆', wow: '😮'
 
 // Click-to-Messenger AD referral -> chat me "is ad ka reply hai" banner ke liye normalize.
 // Meta referral shape: { ref, source, type, ad_id, ads_context_data:{ ad_title, photo_url, ... } }
+// Ad ka apna unwan, matn aur tasveer — wahi jo customer ne dekha tha. Ad manager ka
+// andaruni naam ("2026 aug 24 tshirt") customer ke liye bemani hai. Ek ad ki maloomat
+// ek baar aati hai aur settings me mehfooz rehti hai.
+async function adInfo(adId) {
+  if (!adId) return null
+  const key = `ad_info:${adId}`
+  const cached = getSetting(key)
+  if (cached && (cached.headline || cached.miss)) return cached.miss ? null : cached
+  const token = String(getSetting('meta_page_token') || '').trim()
+  if (!token) return null
+  try {
+    const url = `https://graph.facebook.com/v21.0/${adId}?fields=name,creative{name,thumbnail_url,image_url,object_story_spec,asset_feed_spec}`
+      + `&access_token=${encodeURIComponent(token)}`
+    const j = await (await fetch(url, { signal: AbortSignal.timeout(30000) })).json()
+    if (j.error) { setSetting(key, { miss: true, at: Date.now() }); return null }
+    const c = j.creative || {}
+    const link = c.object_story_spec?.link_data || c.object_story_spec?.video_data || {}
+    const feed = c.asset_feed_spec || {}
+    const info = {
+      headline: link.name || feed.titles?.[0]?.text || c.name || j.name || '',
+      body: link.message || feed.bodies?.[0]?.text || '',
+      image: link.picture || c.thumbnail_url || c.image_url || '',
+      ad_name: j.name || '',
+      at: Date.now(),
+    }
+    if (!info.headline && !info.body) { setSetting(key, { miss: true, at: Date.now() }); return null }
+    setSetting(key, info)
+    return info
+  } catch { return null }
+}
+
+// Chat par jo ad chipka hai usay uske apne alfaz de do (jitni der me Meta jawab de).
+async function enrichAdReferral(convId) {
+  const c = findById('conversations', convId)
+  const ref = c?.ad_referral
+  if (!ref?.ad_id || ref.headline) return
+  const info = await adInfo(ref.ad_id)
+  if (!info) return
+  const up = update('conversations', convId, { ad_referral: { ...ref, headline: info.headline || ref.title, body: info.body || '', thumbnail: ref.thumbnail || info.image || null, ad_name: info.ad_name || ref.title } })
+  if (up) broadcast({ type: 'conversation', conversation: up })
+}
+
 function extractReferral(referral) {
   if (!referral) return null
   const ad = referral.ads_context_data || {}
@@ -2073,7 +2362,25 @@ function extractReferral(referral) {
   }
 }
 
+// Event sach me Meta se aaya? App secret se banaya gaya signature hi iska saboot hai.
+// Yeh raasta bina login ke khula hai, warna koi bhi jhoote message daal sakta tha.
+function metaSignatureOk(req) {
+  const secret = String(getSetting('meta_app_secret') || '').trim()
+  const header = String(req.get('x-hub-signature-256') || '')
+  if (!secret || !req.rawBody || !header.startsWith('sha256=')) return false
+  const mine = 'sha256=' + createHmac('sha256', secret).update(req.rawBody).digest('hex')
+  const a = Buffer.from(header), b = Buffer.from(mine)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+// Webhook se kya lena hai:
+//   'referral' (default) — sirf "customer kis ad se aaya". Messages pehle ki tarah
+//                          Chatwoot laata hai, is liye ek bhi message do baar nahi aata.
+//   'full'               — messages bhi seedhe Meta se (sirf tab, jab Chatwoot band ho).
+const metaWebhookMode = () => String(getSetting('meta_webhook_mode') || 'referral').toLowerCase()
+
 app.post('/api/webhooks/meta', async (req, res) => {
+  if (!metaSignatureOk(req)) return res.sendStatus(403)
   // Meta expects a fast 200; do the work but don't block on profile fetches failing.
   res.sendStatus(200)
   const body = req.body || {}
@@ -2107,7 +2414,7 @@ app.post('/api/webhooks/meta', async (req, res) => {
       if (standaloneRef && !ev.message) {
         const sid = ev.sender?.id
         const c = sid ? findById('conversations', `${channel === 'Instagram' ? 'ig' : 'fb'}:${sid}`) : null
-        if (c) { const info = extractReferral(standaloneRef); if (info) { const up = update('conversations', c.id, { ad_referral: info, ad_referral_dismissed: false }); broadcast({ type: 'conversation', conversation: up }) } }
+        if (c) { const info = extractReferral(standaloneRef); if (info) { const up = update('conversations', c.id, { ad_referral: info, ad_referral_dismissed: false }); broadcast({ type: 'conversation', conversation: up }); enrichAdReferral(c.id).catch(() => {}) } }
         continue
       }
       const msg = ev.message
@@ -2120,6 +2427,9 @@ app.post('/api/webhooks/meta', async (req, res) => {
       const atts = metaAttachments(msg.attachments)
       const text = msg.text || ''
       if (!text && !atts.length) continue
+      // Sirf-referral mode: jis message ke saath ad ki khabar na ho, use chhod do —
+      // wo message Chatwoot se pehle hi aa raha hai.
+      if (metaWebhookMode() !== 'full' && !(msg.referral && !isEcho)) continue
 
       let conv = findById('conversations', `${channel === 'Instagram' ? 'ig' : 'fb'}:${senderId}`)
       if (!conv) {
@@ -2139,15 +2449,23 @@ app.post('/api/webhooks/meta', async (req, res) => {
       // Ad referral message ke SAATH (naya thread Click-to-Messenger ad se) — conversation par store.
       if (msg.referral && !isEcho) {
         const info = extractReferral(msg.referral)
-        if (info) { conv = update('conversations', conv.id, { ad_referral: info, ad_referral_dismissed: false }) }
+        if (info) { conv = update('conversations', conv.id, { ad_referral: info, ad_referral_dismissed: false }); enrichAdReferral(conv.id).catch(() => {}) }
       }
+
+      // Sirf-referral mode me kaam yahin khatam: ad chat par chipak gaya, message Chatwoot laayega.
+      if (metaWebhookMode() !== 'full') continue
 
       // Echo (page / Meta Business Suite se bheja outgoing) bhi CRM mein aata hai — par
       // CRM-se-bheje (Chatwoot) ka duplicate skip: mid ya same-text+time se dedup.
       if (isEcho) {
         const k = knownOutgoing(conv.id, msg.mid, text, Date.now(), atts.length > 0)
         if (k?.skip) continue
-        if (k?.link) { const ex = findById('messages', k.link); if (ex && !ex.mid) update('messages', k.link, { mid: msg.mid }); continue }
+        if (k?.link) {
+          const ex = findById('messages', k.link)
+          // echo_mid = "is message ne ye echo le liya" — dobara koi echo isi par na chipke.
+          if (ex) update('messages', k.link, { echo_mid: msg.mid, ...(ex.mid ? {} : { mid: msg.mid }) })
+          continue
+        }
       }
 
       const stored = saveMessage({
@@ -2178,6 +2496,58 @@ app.post('/api/conversations/:id/read', authRequired, (req, res) => {
   res.json(conv)
 })
 
+// ── Seen / delivered ─────────────────────────────────────────────────────────
+// Meta customer ke "Seen" ki khabar deta hai, magar hamara Meta webhook kuch nahi
+// laata — saara traffic Chatwoot se aata hai. Chatwoot wahi khabar har bheje message
+// par `status` (sent → delivered → read) bana kar rakhta hai. Yahan se wo status CRM
+// message par `receipt` ban kar chadhta hai aur chat me ✓ / ✓✓ / "Seen" dikhata hai.
+//
+// Status sirf aage badhta hai (read ke baad delivered ki khabar aaye to bhi read hi
+// rehta hai). Ek "read" customer ke pichle sab messages dhakta hai; Chatwoot unhe ek
+// saath badalta hai aur har ek ka alag webhook bhejta hai, is liye ek conversation ki
+// sync thodi der tal kar ek hi baar chalti hai.
+const RECEIPT_RANK = { sent: 1, delivered: 2, read: 3 }
+const receiptTimers = new Map()
+
+async function syncReceiptsFor(cwConversationId) {
+  const statuses = await cwOutgoingStatuses(cwConversationId)
+  if (!statuses.size) return 0
+  const now = Date.now()
+  let changed = 0
+  for (const msg of getAll('messages')) {
+    if (msg.dir !== 'out' || !msg.mid) continue
+    const status = statuses.get(String(msg.mid))
+    if (!RECEIPT_RANK[status] || (RECEIPT_RANK[status] || 0) <= (RECEIPT_RANK[msg.receipt] || 0)) continue
+    const patch = { receipt: status }
+    if (status === 'read') patch.seen_at = now
+    const up = update('messages', msg.id, patch)
+    if (up) { changed++; broadcast({ type: 'message', conversationId: up.conversation_id, message: up }) }
+  }
+  return changed
+}
+
+function scheduleReceiptSync(cwConversationId, delayMs = 2500) {
+  if (!cwConversationId) return
+  clearTimeout(receiptTimers.get(cwConversationId))
+  receiptTimers.set(cwConversationId, setTimeout(() => {
+    receiptTimers.delete(cwConversationId)
+    syncReceiptsFor(cwConversationId).catch((e) => console.warn('[receipts]', e.message))
+  }, delayMs))
+}
+
+// Chat kholte waqt bhi ek baar puchh lo — webhook chhoot gaya ho ya purani chat ho.
+app.post('/api/conversations/:id/receipts', authRequired, async (req, res) => {
+  if (!requireConvAccess(req.params.id, req, res)) return
+  const psid = String(req.params.id).replace(/^(fb|ig):/, '')
+  try {
+    const cwId = await cwConvForPsid(psid)
+    if (!cwId) return res.json({ ok: true, updated: 0, reason: 'no chatwoot conversation' })
+    res.json({ ok: true, updated: await syncReceiptsFor(cwId) })
+  } catch (e) {
+    res.json({ ok: false, error: e.message })
+  }
+})
+
 // "Agent is typing" — ephemeral signal (DB me kuch save nahi hota). Sirf usi chat ke
 // doosre agents ko SSE se turant bhej diya jata hai taake do agents ek saath reply na
 // karein (WhatsApp-style typing dots). Note: ye CRM-agents ke beech hai — customer ka
@@ -2199,13 +2569,75 @@ app.post('/api/conversations/:id/typing', authRequired, (req, res) => {
 // production inbox/agents ko kuch nahi dikhta. Dono copies baad mein compare
 // hoti hain (chatwoot-compare.mjs). Flags ke liye dekhein server/chatwoot.js.
 // ============================================================
+// Customer ka Facebook message Chatwoot ki khabar aate hi CRM ki chat me.
+//
+// Chatwoot ye khabar ~1 second me de deta hai, magar hum usse sirf shadow table me
+// rakhte the aur chat Meta poller ka intezar karti thi. Poller har chakkar me 50
+// conversations x 25 messages tasveeron ke bytes samet maangta hai, to ek chakkar
+// ~20 second ka hota hai — asal naap me har message 20-40 second der se aaya.
+//
+// Jaan-boojh kar sirf itna:
+//  - Sirf CUSTOMER ka message. CRM se bheja jawab bhi Chatwoot se lautta hai, magar
+//    CRM usay apni id se rakhta hai — yahan daalte to jawab do baar dikhta. Wo
+//    poller sambhalta hai, jiske paas uski pehchaan ki logic hai.
+//  - Sirf text. saveMessage har tasveer ka artwork capture chalata hai; yahan
+//    Chatwoot ke URL se hota aur poller Meta ke naam se dobara karta, to ek tasveer
+//    do artwork ban jati. Tasveer poller se aati hai, bytes ke saath.
+//  - Poller baad me isi message ko Meta ke mid se pehchan leta hai (Chatwoot ka
+//    source_id wahi mid hai), to na dohrata hai na ginti dobara lagati hai.
+async function promoteFacebookFromWebhook(p) {
+  if (p?.event !== 'message_created' || p.message_type !== 'incoming') return
+  const fbInbox = String(process.env.CHATWOOT_FACEBOOK_INBOX_ID || '')
+  if (!fbInbox || String(p.inbox?.id ?? p.inbox_id ?? '') !== fbInbox) return
+  if (Array.isArray(p.attachments) && p.attachments.length) return
+  const psid = String(p.conversation?.contact_inbox?.source_id || '')
+  const mid = String(p.source_id || '')
+  const text = String(p.content || '')
+  if (!psid || !mid || !text.trim()) return
+
+  const convId = `fb:${psid}`
+  if (new Set(getSetting('deleted_conversations') || []).has(convId)) return
+  if (findById('messages', mid) || getAll('messages').find((x) => x.mid === mid && x.conversation_id === convId)) return
+
+  let conv = findById('conversations', convId)
+  const cwName = p.conversation?.meta?.sender?.name || p.sender?.name || ''
+  if (!conv) { conv = await upsertMetaConversation('Facebook', psid, { name: cwName }); broadcast({ type: 'conversation', conversation: conv }) }
+  ensureLeadForConversation(conv); ensureCustomerForConversation(conv)
+  // Meta ka webhook pehle pahunch gaya tha to naam abhi "Messenger user" hai — ab sahi kar do.
+  if (isPlaceholderName(conv.name) && applyRealName(convId, cwName)) conv = findById('conversations', convId) || conv
+
+  const ts = Date.parse(p.created_at) || Date.now()
+  const stored = saveMessage({ id: mid, mid, conversation_id: convId, dir: 'in', text, attachments: [], time: fmtTimeFromISO(p.created_at), ts, via: 'chatwoot' })
+  broadcast({ type: 'message', conversationId: convId, message: stored })
+
+  const fresh = findById('conversations', convId) || conv
+  const patch = {
+    list_preview: text, list_time: stored.time, last_dir: 'in',
+    last_ts: Math.max(Number(fresh.last_ts) || 0, ts),
+    last_in_ts: Math.max(Number(fresh.last_in_ts) || 0, ts),
+  }
+  // Hamara jawab is message ke BAAD ka ho to ye pehle hi jawab pa chuka — nishaan nahi.
+  if (!(Number(fresh.last_out_ts) > ts)) patch.unread = (Number(fresh.unread) || 0) + 1
+  const updated = update('conversations', convId, patch)
+  if (updated) broadcast({ type: 'conversation', conversation: updated })
+}
+
 app.post('/api/integrations/chatwoot/webhook', async (req, res) => {
   try {
     // optional shared secret: set ho to Chatwoot webhook URL mein ?t=<secret> zaroori
     const secret = process.env.CHATWOOT_WEBHOOK_SECRET || ''
     if (secret && String(req.query.t || '') !== secret) return res.status(403).json({ error: 'bad secret' })
+    // Hamare bheje message ka status badla (delivered / read) — seen sync.
+    const p = req.body || {}
+    if (p.event === 'message_updated') {
+      res.json({ ok: true })
+      if (p.message_type === 'outgoing' || p.message_type === 1) scheduleReceiptSync(p.conversation?.id)
+      return
+    }
     const out = await cwStoreShadow(req.body || {})
     res.json({ ok: true, ...out })                    // Chatwoot ko hamesha jaldi 200 do
+    // Sirf pehli baar aane par — Chatwoot kabhi wahi webhook dobara bhejta hai.
+    if (out.stored) promoteFacebookFromWebhook(req.body).catch((e) => console.warn('[chatwoot instant]', e.message))
   } catch (e) {
     console.warn('[chatwoot] webhook error:', e.message)
     res.json({ ok: false })                            // 200 hi do — warna Chatwoot retry-spam karega
@@ -2362,6 +2794,31 @@ function ingestMessage(msg) {
 //   { skip:true }      -> bilkul wahi message pehle se hai (id/mid match) — kuch mat karo.
 //   { link: <msgId> }  -> CRM-se-bheja same message mila (text+time) — usi ko mid se link karo, naya row mat banao.
 //   null               -> naya external outgoing — ingest karo.
+// CRM se bheje message par Meta ka mid chipka do.
+//
+// Meta hamare bheje har message ka "echo" wapas bhejta hai. Pehchan ke liye sirf waqt tha:
+// agar agent ne usi waqt Messenger app se bhi kuch bheja hota, to echo galat message se
+// jud jata aur CRM wali tasveer DO baar dikhti — aur doosri copy Facebook ke link par
+// hoti, jo kuch ghante me mar jata hai (isi liye tasveer baad me gayab ho jati thi).
+//
+// Chatwoot hamare bheje message par Meta ka mid (`source_id`) thodi der me likh deta hai.
+// Wahi mid apni copy par rakh dene se echo bilkul theek pehchana jata hai.
+async function linkMetaMid(localId, cwConvId, cwMsgId) {
+  if (!localId || !cwConvId || !cwMsgId) return
+  for (const wait of [1500, 2500, 4000, 8000, 15000]) {
+    await new Promise((r) => setTimeout(r, wait))
+    const row = findById('messages', localId)
+    if (!row) return
+    if (row.mid) return                       // echo pehle hi aa kar jud gaya
+    try {
+      const sourceId = await cwSourceIdFor(cwConvId, cwMsgId)
+      if (sourceId) { update('messages', localId, { mid: sourceId }); return }
+    } catch (e) { /* agli koshish */ }
+  }
+}
+
+const sameWords = (a, b) => String(a || '').replace(/\s+/g, ' ').trim() === String(b || '').replace(/\s+/g, ' ').trim()
+
 function knownOutgoing(convId, mid, text, ts, hasAtt) {
   const msgs = getAll('messages')
   if (mid && msgs.find((x) => x.conversation_id === convId && (String(x.id) === String(mid) || (x.mid && String(x.mid) === String(mid)))))
@@ -2375,14 +2832,24 @@ function knownOutgoing(convId, mid, text, ts, hasAtt) {
     // repeat/same-text replies collapse ho jate the. Meta-ingested message KABHI absorb na ho.
     const echo = msgs.find((x) => x.conversation_id === convId && x.dir === 'out'
       && x.via !== 'meta' && !x.mid
-      && (x.text || '').trim() === txt && Math.abs((Number(x.ts) || 0) - t) < 15 * 60 * 1000)
+      && sameWords(x.text, txt) && Math.abs((Number(x.ts) || 0) - t) < 15 * 60 * 1000)
     if (echo) return { link: echo.id }
   } else if (hasAtt) {
-    // IMAGE/FILE echo (text khaali): CRM-se-bheji (via=chatwoot) attachment jiska ts echo ke
-    // aas-paas (~5 min) ho aur abhi tak link na hui ho — Meta ka echo usi ka hai, naya row mat banao.
-    const echo = msgs.find((x) => x.conversation_id === convId && x.dir === 'out'
-      && x.via === 'chatwoot' && Array.isArray(x.attachments) && x.attachments.length && !x.mid
-      && Math.abs((Number(x.ts) || 0) - t) < 5 * 60 * 1000)
+    // IMAGE/FILE echo (text khaali): CRM-se-bheji (via=chatwoot) attachment jiska waqt echo
+    // ke aas-paas ho — Meta ka echo usi ka hai, naya row mat banao.
+    //
+    // Pehle yahan `!x.mid` ki shart thi, aur wahi tasveer ko do baar dikhata tha: Chatwoot
+    // se bhejte hi us ka source_id message par mid ban kar lag jata hai, to echo aane tak
+    // mid maujood hota hai aur shart kabhi poori nahi hoti. (Agar echo ka mid wahi hota to
+    // upar wala id-match pehle hi skip kar deta — yahan tak sirf alag mid aata hai.)
+    //
+    // Us ki jagah: jis message ne pehle se ek echo absorb kar liya ho use dobara mat do.
+    // Yun agent ki do alag tasveerein alag hi rehti hain.
+    const near = msgs.filter((x) => x.conversation_id === convId && x.dir === 'out'
+      && x.via === 'chatwoot' && Array.isArray(x.attachments) && x.attachments.length && !x.echo_mid
+      && Math.abs((Number(x.ts) || 0) - t) < 3 * 60 * 1000)
+    // Sab se qareeb waali — warna pehli mili hui (jo kisi aur send ki ho sakti hai) jud jati thi.
+    const echo = near.sort((a, b) => Math.abs((Number(a.ts) || 0) - t) - Math.abs((Number(b.ts) || 0) - t))[0]
     if (echo) return { link: echo.id }
   }
   return null
@@ -2397,10 +2864,12 @@ const AUTO_TAG_RULES = [
   // ko galti se spam bana dete the. Spam tag ab sirf agent manually laga sakta hai.
   { id: 'blocked', re: /blocked me|you(?:'re| are)\s+blocked|i(?:'ll| will|'m going to)\s+block (?:you|this|your)/i },
 ]
-function autoTagConv(convId) {
+// `onlyText` diya ho to sirf wahi naya message parkho. Pehle har naye message par poori chat
+// 86k messages me se chhaant kar dobara padhi jaati thi; purane message pehle hi parkhe ja chuke.
+function autoTagConv(convId, onlyText) {
   const conv = findById('conversations', convId)
   if (!conv) return false
-  const text = getAll('messages').filter((m) => m.conversation_id === convId).map((m) => m.text || '').join('\n')
+  const text = typeof onlyText === 'string' ? onlyText : getAll('messages').filter((m) => m.conversation_id === convId).map((m) => m.text || '').join('\n')
   const cur = new Set(Array.isArray(conv.tags) ? conv.tags : [])
   let changed = false
   for (const r of AUTO_TAG_RULES) if (!cur.has(r.id) && r.re.test(text)) { cur.add(r.id); changed = true }
@@ -2410,10 +2879,16 @@ function autoTagConv(convId) {
 // system/automated messages — real agent/customer reply NAHI (last-message detection me skip).
 const isSystemMsg = (m) => /replied to an ad|assigned (this|the) conversation|assigned this to|Badge Confirmed|account is currently elig|conversation assigned/i.test(String(m.text || ''))
 
+const AD_NOTE_RE = /\breplied to an ad\b/i
+
 function saveMessage(row) {
   const m = insert('messages', row)
+  if (m.dir === 'out' && AD_NOTE_RE.test(m.text || '')) {
+    const c = findById('conversations', m.conversation_id)
+    if (c && !c.from_ad) update('conversations', m.conversation_id, { from_ad: true, from_ad_at: Number(m.ts) || Date.now() })
+  }
   ingestMessage(m)
-  autoTagConv(m.conversation_id)                 // keyword auto-tag (unsubscribe/spam/blocked)
+  autoTagConv(m.conversation_id, m.text || '')   // keyword auto-tag (unsubscribe/spam/blocked) — sirf naya text
   // "chat kab shuru hui" — sabse pehle message ka time. Pehle message par set; koi purana
   // message aaye (backfill/reorder) to neeche le aao. Established chats me kuch update nahi hota.
   const t = Number(m.ts) || Date.parse(m.created_at) || 0
@@ -2430,6 +2905,182 @@ function saveMessage(row) {
   }
   return m
 }
+
+// Purani chats ka AD KA NAAM.
+//
+// Meta referral sirf usi lamhe bhejta hai jab customer likhta hai, is liye webhook se
+// pehle wali chats me ad ka naam nahi hai. Magar Meta ki insights batati hain ke kis DIN
+// kis ad se kitni chats shuru huin — aur zyadatar din ek hi ad ke hote hain. Jis din ek
+// ad ne 80% se zyada chats banayi hon, us din ki "ad se aayi" chats usi ad ki mani jati
+// hain aur chat par "(likely)" ke saath dikhti hain. Baaki din chhod diye jate hain:
+// ghalat naam dikhane se behtar hai koi naam na dikhe.
+const AD_ACCOUNTS = ['act_1504056307410527', 'act_1954319885355637']
+const STARTED = 'onsite_conversion.messaging_conversation_started_7d'
+
+async function adsByDay(since, until) {
+  const token = String(getSetting('meta_page_token') || '').trim()
+  if (!token) throw new Error('Meta page token is not saved')
+  const days = new Map()               // 'YYYY-MM-DD' -> Map(adId -> { name, started })
+  for (const act of AD_ACCOUNTS) {
+    const url = `https://graph.facebook.com/v21.0/${act}/insights?level=ad&fields=ad_id,ad_name,actions`
+      + `&time_increment=1&limit=500&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}`
+      + `&access_token=${encodeURIComponent(token)}`
+    const r = await fetch(url, { signal: AbortSignal.timeout(60000) })
+    const j = await r.json().catch(() => ({}))
+    if (j.error) continue              // ek account na mile to baaki chalte rahein
+    for (const row of j.data || []) {
+      const started = Number((row.actions || []).find((a) => a.action_type === STARTED)?.value || 0)
+      if (!started) continue
+      const day = row.date_start
+      if (!days.has(day)) days.set(day, new Map())
+      const m = days.get(day)
+      const prev = m.get(row.ad_id) || { name: row.ad_name, started: 0 }
+      m.set(row.ad_id, { name: row.ad_name || prev.name, started: prev.started + started })
+    }
+  }
+  // Har din ka winner — sirf tab jab uska hissa 80% se zyada ho.
+  const winner = new Map()
+  for (const [day, ads] of days) {
+    const rows = [...ads.entries()].sort((a, b) => b[1].started - a[1].started)
+    const total = rows.reduce((n, [, v]) => n + v.started, 0)
+    const [adId, top] = rows[0]
+    if (total && top.started / total >= 0.8) winner.set(day, { ad_id: adId, title: top.name, share: Math.round(top.started / total * 100) })
+  }
+  return winner
+}
+
+// Har ad ke apne sawal (ice breakers) hote hain; customer jo sawal dabata hai wahi chat ka
+// pehla message ban jata hai. Zyadatar sawal sirf ek hi ad ke hain — wahi ad ka naam hai.
+// Jo sawal do ads me sanjha ho, us din ke aankdon se faisla hota hai.
+async function adQuestions() {
+  const token = String(getSetting('meta_page_token') || '').trim()
+  if (!token) throw new Error('Meta page token is not saved')
+  const g = async (path) => (await fetch('https://graph.facebook.com/v21.0/' + path
+    + (path.includes('?') ? '&' : '?') + 'access_token=' + encodeURIComponent(token),
+    { signal: AbortSignal.timeout(60000) })).json().catch(() => ({}))
+
+  const ads = new Map()
+  for (const act of AD_ACCOUNTS) {
+    const ins = await g(act + '/insights?level=ad&fields=ad_id,ad_name&time_increment=all_days&limit=200'
+      + '&time_range=' + encodeURIComponent(JSON.stringify({ since: '2026-01-01', until: new Date().toISOString().slice(0, 10) })))
+    for (const r of ins.data || []) if (!ads.has(r.ad_id)) ads.set(r.ad_id, r.ad_name)
+  }
+  // question (normalised) -> [{ ad_id, title }]
+  const byQuestion = new Map()
+  for (const [adId, title] of ads) {
+    const creative = await g(adId + '?fields=creative{object_story_spec,asset_feed_spec}')
+    for (const q of iceBreakers(creative)) {
+      const key = normQ(q)
+      if (!byQuestion.has(key)) byQuestion.set(key, [])
+      byQuestion.get(key).push({ ad_id: adId, title })
+    }
+  }
+  return byQuestion
+}
+
+const normQ = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim()
+
+// Ice breakers creative ke andar ek JSON string ke andar dobara JSON hote hain.
+function iceBreakers(node, found = new Set()) {
+  if (Array.isArray(node)) { node.forEach((x) => iceBreakers(x, found)); return [...found] }
+  if (node && typeof node === 'object') {
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'ice_breakers' && Array.isArray(v)) {
+        for (const ib of v) { const q = ib?.question || ib?.title || ib?.text; if (typeof q === 'string' && q.length > 4) found.add(q.trim()) }
+      }
+      iceBreakers(v, found)
+    }
+  }
+  if (typeof node === 'string' && node.trim().startsWith('{')) {
+    try { iceBreakers(JSON.parse(node), found) } catch { /* plain text */ }
+  }
+  return [...found]
+}
+
+async function adsRunningByDay(since, until) {
+  const token = String(getSetting('meta_page_token') || '').trim()
+  const days = new Map()
+  for (const act of AD_ACCOUNTS) {
+    const url = `https://graph.facebook.com/v21.0/${act}/insights?level=ad&fields=ad_id,actions`
+      + `&time_increment=1&limit=500&time_range=${encodeURIComponent(JSON.stringify({ since, until }))}`
+      + `&access_token=${encodeURIComponent(token)}`
+    const j = await (await fetch(url, { signal: AbortSignal.timeout(60000) })).json().catch(() => ({}))
+    for (const row of j.data || []) {
+      const started = Number((row.actions || []).find((a) => a.action_type === STARTED)?.value || 0)
+      if (!started) continue
+      if (!days.has(row.date_start)) days.set(row.date_start, new Set())
+      days.get(row.date_start).add(row.ad_id)
+    }
+  }
+  return days
+}
+
+app.post('/api/from-ad/guess', authRequired, async (req, res) => {
+  try {
+    const since = String(req.body?.since || '2026-05-01')
+    const until = String(req.body?.until || new Date().toISOString().slice(0, 10))
+    const [byQuestion, dayWinner, dayAds] = await Promise.all([adQuestions(), adsByDay(since, until), adsRunningByDay(since, until)])
+    const tz = String(getSetting('meta_ads_timezone') || 'America/Los_Angeles')
+    const dayOf = (ts) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts))
+
+    // Har chat ka pehla customer message — ek hi baar me nikaal lo.
+    const firstIn = new Map()
+    for (const m of getAll('messages')) {
+      if (m.dir !== 'in' || !m.text) continue
+      const t = Number(m.ts) || Date.parse(m.created_at) || 0
+      const prev = firstIn.get(m.conversation_id)
+      if (!prev || (t && t < prev.t)) firstIn.set(m.conversation_id, { t, text: m.text })
+    }
+
+    const out = { by_question: 0, by_question_and_day: 0, by_day_only: 0, unnamed: 0 }
+    for (const c of getAll('conversations')) {
+      if (!c.from_ad || (c.ad_referral && !c.ad_referral.guess)) continue   // asli referral ko haath na lagao
+      const ts = Number(c.from_ad_at) || Number(c.first_ts) || firstIn.get(c.id)?.t || 0
+      const day = ts ? dayOf(ts) : null
+      const hits = byQuestion.get(normQ(firstIn.get(c.id)?.text)) || []
+      let pick = null, why = ''
+      if (hits.length === 1) { pick = hits[0]; why = 'question'; out.by_question++ }
+      else if (hits.length > 1 && day) {
+        const running = hits.filter((h) => (dayAds.get(day) || new Set()).has(h.ad_id))
+        if (running.length === 1) { pick = running[0]; why = 'question+day'; out.by_question_and_day++ }
+      }
+      if (!pick && day && dayWinner.has(day)) { const w = dayWinner.get(day); pick = w; why = 'day'; out.by_day_only++ }
+      if (!pick) { out.unnamed++; continue }
+      const info = await adInfo(pick.ad_id)
+      update('conversations', c.id, { ad_referral: {
+        title: pick.title, ad_id: pick.ad_id, source: 'ADS', guess: true, matched_by: why, ts,
+        headline: info?.headline || pick.title, body: info?.body || '', thumbnail: info?.image || null, ad_name: info?.ad_name || pick.title,
+      } })
+    }
+    // Jo chats pehle se named thin (webhook se aayi hui bhi), unhe bhi ad ke apne alfaz de do.
+    let filled = 0
+    for (const c of getAll('conversations')) {
+      if (c.ad_referral?.ad_id && !c.ad_referral.headline) { await enrichAdReferral(c.id); filled++ }
+    }
+    res.json({ ok: true, ...out, filled_in_ad_words: filled })
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
+
+// One-time: purani chats par "ad se aaya" ka nishaan lagao. Meta khud thread me
+// "<naam> replied to an ad." likhta hai; wahi nishaan hai. (Sirf CRM ke andar se —
+// SQL se lagaya nishaan CRM apni memory se dobara likh kar mita deta hai.)
+app.post('/api/from-ad/backfill', authRequired, (req, res) => {
+  const first = new Map()
+  for (const m of getAll('messages')) {
+    if (m.dir !== 'out' || !AD_NOTE_RE.test(m.text || '')) continue
+    const t = Number(m.ts) || Date.parse(m.created_at) || 0
+    const seen = first.get(m.conversation_id)
+    if (!seen || (t && t < seen)) first.set(m.conversation_id, t)
+  }
+  let marked = 0
+  for (const [convId, t] of first) {
+    const c = findById('conversations', convId)
+    if (!c || c.from_ad) continue
+    update('conversations', convId, { from_ad: true, from_ad_at: t || null })
+    marked++
+  }
+  res.json({ ok: true, chats_with_ad_note: first.size, newly_marked: marked })
+})
 
 // One-time: purani saari chats par keyword auto-tag chalao (unsubscribe/spam/blocked).
 app.post('/api/auto-tag/backfill', authRequired, (req, res) => {
@@ -2540,6 +3191,16 @@ app.get('/api/leads-list', authRequired, requirePerm('page:leads'), async (req, 
     }
     const rows = r.rows.map((row) => {
       row.msg_count = countByConv[row.id] || 0                 // dono taraf ke total messages
+      // Lead kis ad se aayi — chat par jo maloom hai wahi. (Chat CRM ki memory me rehti hai,
+      // is liye SQL join ke bajaye wahin se li jati hai.)
+      const conv = findById('conversations', row.id)
+      if (conv?.from_ad) row.from_ad = true
+      if (conv?.ad_referral?.title) {
+        row.ad_title = conv.ad_referral.headline || conv.ad_referral.title
+        row.ad_name = conv.ad_referral.ad_name || conv.ad_referral.title
+        row.ad_id = conv.ad_referral.ad_id || null
+        row.ad_guess = !!conv.ad_referral.guess
+      }
       const lm = lastByConv[row.id]?.m
       if (lm) {
         row.last_by = lm.dir === 'out' ? 'out' : 'in'   // out = agent, in = customer
@@ -3023,6 +3684,11 @@ app.get('/api/catalog/styles', authRequired, async (req, res) => {
 })
 app.get('/api/catalog/styles/:id', authRequired, async (req, res) => {
   try { res.json(await getStyle(req.params.id)) }
+  catch (e) { res.status(e.status || 500).json({ error: e.message }) }
+})
+// Products page ka spec sheet — rang, naap aur sab se bara print area.
+app.get('/api/catalog/styles/:id/sheet', authRequired, async (req, res) => {
+  try { res.json(await getStyleSheet(req.params.id)) }
   catch (e) { res.status(e.status || 500).json({ error: e.message }) }
 })
 
@@ -4147,6 +4813,14 @@ app.get('/api/lead-artworks/:cid', authRequired, async (req, res) => {
   catch (e) { res.status(500).json({ error: e.message }) }
 })
 // Thumbnail for one artwork file (authImg — a browser <img> can't send a header).
+// Wahi artwork, bara kar ke (1600px) — panel me click par.
+app.get('/api/lead-artwork-web', authImg, async (req, res) => {
+  try {
+    const out = await leadArtworkWeb(String(req.query.folder || ''), String(req.query.file || ''))
+    if (!out?.buf) return res.status(404).end()
+    res.set('Content-Type', out.mime); res.set('Cache-Control', 'private, max-age=3600'); res.end(out.buf)
+  } catch (e) { res.status(500).json({ error: e.message }) }
+})
 app.get('/api/lead-artwork-thumb', authImg, async (req, res) => {
   try {
     const buf = await leadArtworkThumb(String(req.query.folder || ''), String(req.query.file || ''), { build: false })
@@ -4196,18 +4870,20 @@ app.get('/api/chat-artworks/:cid', authRequired, async (req, res) => {
 app.get('/api/chat-artwork-thumb', authImg, async (req, res) => {
   try {
     if (!safeVaultPath(req.query.path)) return res.status(400).end()
-    const buf = await vaultThumb(String(req.query.path))
-    if (!buf) return res.status(404).end()
-    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=86400'); res.end(buf)
+    const out = await vaultThumb(String(req.query.path))
+    if (!out?.buf) return res.status(404).end()
+    res.set('Content-Type', out.mime); res.set('Cache-Control', 'private, max-age=86400'); res.end(out.buf)
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 // Customer ko bhejne wala web-size image (1600px) — original 20MB ka nahi jata.
 app.get('/api/chat-artwork-image', authImg, async (req, res) => {
   try {
     if (!safeVaultPath(req.query.path)) return res.status(400).end()
-    const buf = await vaultWeb(String(req.query.path))
-    if (!buf) return res.status(404).end()
-    res.set('Content-Type', 'image/jpeg'); res.set('Cache-Control', 'private, max-age=3600'); res.end(buf)
+    const out = await vaultWeb(String(req.query.path))
+    if (!out?.buf) return res.status(404).end()
+    // Shafaaf artwork PNG ban kar aati hai, thos JPEG — mime wahi bhejo jo bana,
+    // warna customer ka phone PNG ko JPEG samajh kar phir se safed bhar dega.
+    res.set('Content-Type', out.mime); res.set('Cache-Control', 'private, max-age=3600'); res.end(out.buf)
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
 
@@ -4267,6 +4943,62 @@ app.post('/api/files/route', authRequired, async (req, res) => {
   } catch (e) { res.status(400).json({ error: e.message }) }
 })
 
+/* ── Sidebar ke items ──────────────────────────────────────────────────────
+   Kaunse safhe sidebar me nazar aayen. Lead panel ke tabs ki tarah yahan bhi
+   sirf chhupane wale mehfooz hote hain, taake aage koi naya safha bane to wo
+   khud nazar aa jaye. `inbox` aur `settings` kabhi nahi chhupte — ek CRM ka
+   ghar hai, doosre ke baghair wapas aane ka raasta hi nahi rehta.
+
+   Ijazat ka qaida apni jagah hai: jis ke paas kisi safhe ka haq nahi usay wo
+   pehle bhi nazar nahi aata tha. Ye us ke oopar ek aur chhanni hai, us ki
+   jagah nahi. */
+const SIDEBAR_KEYS = ['leads', 'inbox', 'tasks', 'payment-link', 'mentions', 'bookmarks',
+  'ai-assistant', 'after-session', 'ai-mapping', 'artwork-dedup', 'products', 'catalog-admin',
+  'gs-calculator', 'crm360', 'admin', 'team', 'roles', 'connect-meta', 'integrations', 'settings']
+const SIDEBAR_LOCKED = ['inbox', 'settings']
+
+app.get('/api/sidebar-items', authRequired, (req, res) => {
+  const saved = getSetting('sidebar_items') || {}
+  res.json({ hidden: Array.isArray(saved.hidden) ? saved.hidden : [] })
+})
+
+app.put('/api/sidebar-items', authRequired, requirePerm('page:settings'), async (req, res) => {
+  const want = Array.isArray(req.body?.hidden) ? req.body.hidden : []
+  const hidden = [...new Set(want)].filter((k) => SIDEBAR_KEYS.includes(k) && !SIDEBAR_LOCKED.includes(k))
+  setSetting('sidebar_items', { hidden })
+  await flush()
+  res.json({ hidden })
+})
+
+/* ── Lead panel ke tabs ────────────────────────────────────────────────────
+   Settings se tay hota hai kaunse tab panel me nazar aayen. Yahan sirf wo
+   mehfooz hote hain jo CHHUPANE hain — is tarah aage koi naya tab bane to wo
+   khud nazar aa jata hai, aur chhupana hamesha ek soch kar liya gaya faisla
+   rehta hai. "lead" kabhi chhup nahi sakta: panel usi par khulta hai. */
+const LEAD_TAB_KEYS = ['pending', 'lead', 'customer', 'orderhistory', 'mockups', 'quote',
+  'invoice', 'paylink', 'payment', 'order', 'shipment', 'shipping']
+
+app.get('/api/lead-tabs', authRequired, (req, res) => {
+  const saved = getSetting('lead_panel_tabs') || {}
+  // `grouped`: barah tab ek qatar me (purana) ya teen guchhon me (Lead/Sell/Fulfil).
+  res.json({
+    hidden: Array.isArray(saved.hidden) ? saved.hidden : [],
+    // Default CHALU. `!== false` isliye, `=== true` nahi: jis ne kabhi Settings
+    // khola hi nahi us ke paas ye khaana hota hi nahi, aur use guchhe milne
+    // chahiyein. Band sirf us ka hota hai jis ne khud band kiya ho.
+    grouped: saved.grouped !== false,
+  })
+})
+
+app.put('/api/lead-tabs', authRequired, requirePerm('page:settings'), async (req, res) => {
+  const want = Array.isArray(req.body?.hidden) ? req.body.hidden : []
+  const hidden = [...new Set(want)].filter((k) => LEAD_TAB_KEYS.includes(k) && k !== 'lead')
+  const grouped = req.body?.grouped === true
+  setSetting('lead_panel_tabs', { hidden, grouped })
+  await flush()
+  res.json({ hidden, grouped })
+})
+
 app.get('/api/quick-actions', authRequired, (req, res) => {
   res.json(getSetting('quick_actions') || DEFAULT_QUICK_ACTIONS)
 })
@@ -4280,6 +5012,81 @@ app.put('/api/quick-actions', authRequired, async (req, res) => {
   setSetting('quick_actions', next)
   await flush()
   res.json(next)
+})
+
+// Chat me aaya hua link: uska thumbnail aur title. Customer aksar tasveer ke
+// bajaye link bhejta hai; Meta us link ko khol kar preview dikha deta hai, hume
+// message me sirf text milta hai. Kabhi fail nahi hota — na mile to ok:false.
+app.get('/api/link-preview', authRequired, async (req, res) => {
+  try { res.json(await linkPreview(req.query.url)) }
+  catch (e) { res.json({ ok: false, reason: e.message }) }
+})
+
+// Link ki tasveer ko asli file bana kar Files tab me daalo, taaki agent use
+// SRC / REF / DOCS me route kar sake.
+//
+// Apne aap kabhi nahi — agent button dabata hai. Har link artwork nahi hota
+// (koi YouTube video hai, koi post), aur Files tab sirf un cheezon ke liye hai
+// jinhe agent ne dekh kar rakha ho. Auto-filing pehle jaan-boojh kar hatai gayi thi.
+app.post('/api/link-preview/save', authRequired, async (req, res) => {
+  try {
+    const { conversationId, imageUrl, pageUrl, name } = req.body || {}
+    if (!conversationId) return res.status(400).json({ error: 'conversationId required' })
+    if (!requireConvAccess(conversationId, req, res)) return
+    // Tasveer ka pata preview ke query se aata hai — wo kisi bhi host par ja
+    // sakta hai, isliye download se pehle use dobara jaancho.
+    const img = await assertPublicUrl(imageUrl)
+    // ref 'out:'/'combo:' se shuru nahi hota, isliye yeh client-file ki tarah
+    // 'held' par rukti hai aur Files tab me aati hai.
+    const ref = `link:${conversationId}:${createHash('sha1').update(img.toString()).digest('hex').slice(0, 16)}`
+    const fileName = String(name || img.pathname.split('/').pop() || 'shared-image').slice(0, 90)
+    const artworkNo = await storeArtwork({ ref, convRef: conversationId, url: img.toString(), name: fileName })
+    if (!artworkNo) return res.json({ ok: false, reason: 'already saved' })
+    res.json({ ok: true, artwork_no: artworkNo, from: pageUrl || img.toString() })
+  } catch (e) { res.status(400).json({ error: e.message }) }
+})
+
+// Ek message ki SAARI tasveerein, ek zip me.
+//
+// Customer aksar kai tasveerein ek saath bhejta hai — ek message me 12 tak dekhi
+// hain. Download ka button sirf PEHLI leta tha, baaki reh jati thin. Ek-ek karke
+// 12 download karana bhi theek nahi: browser itne khud-shuru downloads rok deta
+// hai. Isliye server yahin zip bana kar ek hi file deta hai.
+//
+// authImg isliye ki ye seedha <a href download> link hai — anchor apne saath
+// Authorization header nahi bhej sakta, token URL me aata hai.
+app.get('/api/messages/:id/images.zip', authImg, async (req, res) => {
+  try {
+    const m = findById('messages', req.params.id)
+    if (!m) return res.status(404).json({ error: 'message not found' })
+    if (!requireConvAccess(m.conversation_id, req, res)) return
+    const imgs = (m.attachments || []).filter((a) => a?.type === 'image' && a?.name)
+    if (!imgs.length) return res.status(404).json({ error: 'no images on this message' })
+
+    const { default: JSZip } = await import('jszip')
+    const zip = new JSZip()
+    let added = 0, i = 0
+    for (const a of imgs) {
+      i++
+      const f = await getArtworkFileByName(a.name).catch(() => null)
+      if (!f?.image_data) continue          // jiske bytes nahi hain, use chhod do
+      const ext = String(f.file_type || 'jpg').toLowerCase()
+      // Aage number isliye ki zip kholne par wahi tarteeb mile jo chat me thi,
+      // aur do file ka naam kabhi na takraye.
+      const base = String(f.artwork_no || a.name).replace(/[^\w.-]+/g, '_')
+      zip.file(`${String(i).padStart(2, '0')}-${base}.${ext}`, Buffer.from(f.image_data))
+      added++
+    }
+    if (!added) return res.status(410).json({ error: 'none of these images are stored' })
+
+    // STORE: JPEG/PNG pehle se dabi hui hain, dobara dabane se waqt lagta hai, size nahi ghatta.
+    const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' })
+    const stamp = new Date(Number(m.ts) || Date.now()).toISOString().slice(0, 10)
+    res.set('Content-Type', 'application/zip')
+    res.set('Content-Length', String(buf.length))
+    res.set('Content-Disposition', `attachment; filename="images-${stamp}-${added}.zip"`)
+    res.send(buf)
+  } catch (e) { res.status(500).json({ error: e.message }) }
 })
 
 app.get('/api/health', (req, res) => res.json({ ok: true, time: new Date().toISOString() }))
@@ -4322,6 +5129,156 @@ app.post('/api/taskmgmt/task/:id/comment', authRequired, requirePerm('page:tasks
 })
 app.post('/api/taskmgmt/task/:id/remind', authRequired, requirePerm('page:tasks'), async (req, res) => {
   try { res.json(await tmRemind(req.params.id)) } catch (e) { tmErr(res, e) }
+})
+
+/* ── Task module (CRM ke andar) ────────────────────────────────────────────── */
+// Oopar ke /api/taskmgmt/* raaste EK admin service account se chalte hain — wo
+// automation (decoinks-events) ke liye theek hai. Ye waale us se alag hain: har
+// call usi shakhs ke tor par jata hai jo CRM me login hai, is liye task par us
+// ka naam lagta hai, "My Tasks" ka matlab banta hai, aur kaun kya kar sakta hai
+// ye faisla Task Management apne role se khud karta hai — CRM dohrata nahi.
+//
+// Task app kabhi account nahi banata. Jis shakhs ko wahan Users me shamil nahi
+// kiya gaya, us ko saaf jawab milta hai; CRM ki login us ko andar nahi le jaati.
+
+function tmIdentity(req) {
+  const u = getAll('users').find((x) => x.id === req.user.id) || req.user
+  const email = String(u.email || '').trim().toLowerCase()
+  // lms.decoinkssuite.com se khulne par nginx har request ke saath asli Authentik
+  // shanakht bhejta hai. Wahi aage pesh karte hain — bil-kul jaise Design Studio
+  // me nginx karta hai — taake "Decoinks Suite Admins" ka faisla Authentik ke
+  // paas rahe, CRM ke paas nahi. Email mila kar dekhte hain: CRM me kisi doosre
+  // account se login ho to browser ki Authentik shanakht us par nahi chalni
+  // chahiye.
+  const sso = !!process.env.SSO_SHARED_SECRET && req.get('x-decoinks-sso-secret') === process.env.SSO_SHARED_SECRET
+  const hdrEmail = String(req.get('x-authentik-email') || '').trim().toLowerCase()
+  if (sso && hdrEmail && hdrEmail === email) {
+    return {
+      email,
+      username: String(req.get('x-authentik-username') || '').trim() || email.split('@')[0],
+      name: String(req.get('x-authentik-name') || '').trim() || u.name || '',
+      groups: req.get('x-authentik-groups') || '',
+    }
+  }
+  // :8190 par Authentik nahi hota — tab CRM ki apni login hi shanakht hai, aur
+  // koi group ka dawa nahi (yani admin portal nahi, sirf apne tasks).
+  return { email, username: email.split('@')[0], name: u.name || '' }
+}
+
+const tmSend = (res, e) => res.status(e.status || 502).json({ error: e.message, data: e.data })
+
+// Ye shakhs Task Management ke hisaab se kaun hai (role, suiteAdmin) — screen
+// isi se tay karti hai ke admin ka nazara dikhana hai ya sirf apne tasks.
+// Task Management ki screen ka pata (API ka nahi — wo :4100 hai). Settings aur
+// "wahan khol kar dekho" isi par jate hain.
+const TM_WEB = (process.env.TASKMGMT_WEB_URL || 'https://tasks.decoinkssuite.com').replace(/\/+$/, '')
+app.get('/api/tm/whoami', authRequired, async (req, res) => {
+  if (!tmSsoConfigured()) return res.status(503).json({ error: 'Task Management SSO not configured on this server' })
+  try { res.json({ user: (await tmPerson(tmIdentity(req))).user, web: TM_WEB }) }
+  catch (e) { tmSend(res, e) }
+})
+
+// Task kis lead ki hai — CRM ka apna picker. Task Management me entityId wahi
+// LD-nnnnnn jata hai jo agent CRM me dekhta hai, taake dono taraf ek hi nishani
+// par baat ho.
+/* Payment aayi to chat converted — dekhna, aur band karna.
+   GET par pehle se hua kaam (log) aur abhi kya hone wala hai (dry) dono
+   milte hain, taake band karne ya chalu rakhne ka faisla dekh kar ho. */
+app.get('/api/payment-convert', authRequired, async (req, res) => {
+  const s = paymentConvertSettings()
+  let pending = null
+  try {
+    const f = await duePayments()
+    pending = {
+      due: f.due.map((d) => ({
+        chat: String(d.conv.id), name: d.conv.name || '',
+        payment: d.payment.payment_number, amount: Number(d.payment.amount),
+      })),
+      skipped: f.skipped,
+    }
+  } catch (e) { pending = { error: e.message } }
+  res.json({ on: s.on, log: s.log || [], pending })
+})
+
+app.put('/api/payment-convert', authRequired, requirePerm('page:settings'), async (req, res) => {
+  const next = setPaymentConvertSettings({ on: req.body?.on === true })
+  await flush()
+  res.json(next)
+})
+
+// CRM ke apne task banane ka intezaam. Dry run pehle — chalu karne se pehle
+// dekh lein ke kitna kaam banega (abhi 400 chat muntazir hain, un sab par ek
+// saath task banana list ko be-kaar kar deta).
+app.get('/api/tm/crm-events', authRequired, (req, res) => {
+  const s = crmEventSettings()
+  const due = crmDueLeads(s)
+  // Dry run hamesha "agar abhi chalu karein" ke hisaab se — yani lakeer aaj se.
+  const fresh = crmDueLeads({ ...s, since: s.since || new Date().toISOString() })
+  res.json({
+    settings: s,
+    wouldCreateNow: { unanswered: due.unanswered.length, waiting: due.waiting.length },
+    fromNowOn: { unanswered: fresh.unanswered.length, waiting: fresh.waiting.length },
+    sample: [...due.unanswered.slice(0, 5), ...due.waiting.slice(0, 5)],
+  })
+})
+app.put('/api/tm/crm-events', authRequired, requirePerm('page:settings'), async (req, res) => {
+  const next = setCrmEventSettings(req.body || {})
+  await flush()
+  // Template bhi saath hi — warna switch aadha chalta hai aur wajah nazar nahi aati.
+  let templates = []
+  try { templates = await tmSetCrmTemplates(next.on) }
+  catch (e) { return res.json({ ...next, templateWarning: e.message }) }
+  res.json({ ...next, templates })
+})
+
+app.get('/api/tm/leads', authRequired, async (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase()
+  const leadNo = (id) => { const d = String(id || '').replace(/\D/g, ''); return 'LD-' + (d.slice(-6) || '000000') }
+  const rows = []
+  for (const c of getAll('conversations')) {
+    const no = leadNo(c.id)
+    if (q && !(`${c.name || ''} ${no} ${c.phone || ''}`.toLowerCase().includes(q))) continue
+    rows.push({ id: c.id, leadNo: no, name: c.name || 'Unknown', channel: c.channel || '', lastTime: c.list_time || '' })
+    if (rows.length >= 40) break
+  }
+  res.json({ leads: rows })
+})
+
+// Lead wale task par us chat ka naam. Task Management ke paas sirf entityId
+// hoti hai (event aur kuch le ja hi nahi sakta), aur agent ko "fb:2898…"
+// dikhana be-maani hai. Naam CRM ke paas pehle se hai, to yahin jor dete hain.
+function withCrmLead(payload) {
+  const list = payload?.tasks
+  if (!Array.isArray(list) || !list.length) return payload
+  const want = new Set(list.filter((t) => t?.entityType === 'Lead' && t.entityId).map((t) => String(t.entityId)))
+  if (!want.size) return payload
+  const by = new Map()
+  for (const c of getAll('conversations')) {
+    const id = String(c.id)
+    if (want.has(id)) by.set(id, { conversationId: id, name: c.name || 'Unknown', channel: c.channel || '' })
+  }
+  return { ...payload, tasks: list.map((t) => {
+    const hit = t?.entityType === 'Lead' ? by.get(String(t.entityId)) : null
+    return hit ? { ...t, crmLead: hit } : t
+  }) }
+}
+
+// Baqi sab seedha Task API ko. Sirf wahi raaste jo ye screen chalati hai, aur
+// users par sirf padhna — CRM se Task Management ke account nahi badlte.
+const TM_PROXY = { tasks: ['GET', 'POST', 'PATCH', 'DELETE'], users: ['GET'], notifications: ['GET', 'POST'], transcribe: ['POST'] }
+app.all('/api/tm/*', authRequired, async (req, res) => {
+  const rest = String(req.params[0] || '')
+  const head = rest.split(/[/?]/)[0]
+  if (!TM_PROXY[head]?.includes(req.method)) return res.status(404).json({ error: 'Not found', path: req.path })
+  const qs = req.originalUrl.includes('?') ? '?' + req.originalUrl.slice(req.originalUrl.indexOf('?') + 1) : ''
+  try {
+    const out = await tmAs(tmIdentity(req), `/${rest}${qs}`, {
+      method: req.method,
+      body: req.method === 'GET' ? undefined : (req.body || {}),
+    })
+    // Lead wale task par chat ka naam — Task Management ke paas sirf id hoti hai.
+    res.json(head === 'tasks' ? withCrmLead(out) : out)
+  } catch (e) { tmSend(res, e) }
 })
 
 app.use((req, res) => res.status(404).json({ error: 'Not found', path: req.path }))
@@ -4372,10 +5329,16 @@ app.listen(PORT, () => {
   startUploadWorker()          // NextCloud file upload (fast)
   startShareWorker()           // NextCloud share-links (slow, rate-limit-safe)
   startBackfillWorker()        // missing image bytes ko source_url se dobara download (broken images fix)
-  // (auto-classifier hataya — agent Files tab se manually route karta hai, multi-select ke saath)
+  // Customer ki bheji files khud chhantna. Khud-ba-khud sirf wahan jahan
+  // ghalti ka khatra naapa ja chuka hai (pehle se chhanti hui wahi tasveer,
+  // chat sticker, aur dekhne wale model ka saaf faisla). Baqi par sirf
+  // mashwara — faisla Files tab me agent ka hi rehta hai.
+  startAutoClassifier(null)
   startChatwootReconcile()     // Chatwoot: webhook ke gaps API se bharo (server-down safety)
   startInstagramPromote()      // Chatwoot IG messages ko CRM inbox conversations (ig:) me laao
   startDecoinksEventBridge()   // decoinks_db ke naye artworks -> Task Management ARTWORK_CREATED event
+  startCrmEventBridge()        // CRM ke apne lead events -> Task Management (Settings se chalu hota hai)
+  startPaymentConvert()        // PrintShop me payment aayi -> chat 'converted' -> CRM 360
   startThumbnailSweep()        // naye finals (NextCloud pe upload) ka THUMB apne aap ban jaye
   setTimeout(backfillDirTs, 15000)   // data load hone ke baad last_out_ts/last_in_ts bhar do
 })

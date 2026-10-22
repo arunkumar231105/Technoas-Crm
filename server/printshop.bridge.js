@@ -327,6 +327,20 @@ function prefillFromBundle(bundle, conv, overlay = {}) {
 }
 
 // ============================================================
+// The carrier's own public tracking page for a number. USPS is checked before UPS
+// because "usps" contains "ups".
+function trackingUrl(carrier, number) {
+  const num = String(number || '').trim()
+  if (!num) return null
+  const n = encodeURIComponent(num)
+  const c = String(carrier || '').toLowerCase()
+  if (c.includes('usps')) return `https://tools.usps.com/go/TrackConfirmAction?qtc_tLabels1=${n}`
+  if (c.includes('ups')) return `https://www.ups.com/track?tracknum=${n}`
+  if (c.includes('fedex')) return `https://www.fedex.com/fedextrack/?trknbr=${n}`
+  if (c.includes('dhl')) return `https://www.dhl.com/us-en/home/tracking/tracking-express.html?tracking-id=${n}`
+  return `https://parcelsapp.com/en/tracking/${n}`
+}
+
 export function printshopRoutes({ authRequired }) {
   const router = Router()
   const wrap = (fn) => (req, res) => fn(req, res).catch((e) =>
@@ -347,6 +361,30 @@ export function printshopRoutes({ authRequired }) {
 
   router.get('/customers/:id', wrap(async (req, res) => {
     res.json({ data: await printshop(`/api/crm/customers/${encodeURIComponent(req.params.id)}`) })
+  }))
+
+  /**
+   * Create a customer with no conversation behind it.
+   *
+   * The Payment Link page in the sidebar is not inside a chat, so there is no
+   * conversation to stamp a PSID onto — unlike the lead-panel create below. The
+   * agent types a name for a brand-new buyer and Printshop mints the customer so
+   * a link can belong to someone. Printshop still refuses a duplicate name (409);
+   * we hand back who is already on file so the page can offer to use them instead.
+   */
+  router.post('/customers', wrap(async (req, res) => {
+    let customer
+    try {
+      customer = await printshop('/api/crm/customers', {
+        method: 'POST',
+        body: { ...req.body, source: req.body?.source || 'CRM Payment Link', agent_email: req.user?.email || '' },
+      })
+    } catch (e) {
+      const existing = e.status === 409 ? await customerOnFileByName(req.body?.name).catch(() => null) : null
+      if (!existing) throw e
+      return res.status(409).json({ error: e.message, existing })
+    }
+    res.status(201).json({ data: customer })
   }))
 
   /**
@@ -411,6 +449,118 @@ export function printshopRoutes({ authRequired }) {
    * exactly as picking a customer does in Printshop), and the CRM's own captured
    * values as the fallback for a lead that is not a customer yet.
    */
+  /* Chat ke composer ke upar wali patti: kaam kis cheez par ruka hai.
+     Sirf teen baatein, aur teenon maqami — poora lead bundle aur Printshop ki
+     bairuni call is ke liye bohat mehngi hai, aur ye har chat khulne par
+     chalti hai. Khane wahi tarteeb se parhe jate hain jaise Lead panel parhta
+     hai, warna shipping ka zip "khali" lagta aur chip hamesha dikhti rehti. */
+  /* Receipt tab — is customer ki aayi hui raqmein, nayi pehle. */
+  router.get('/receipts/:cid', wrap(async (req, res) => {
+    const link = await readLink(req.params.cid)
+    if (!link.customer_id) return res.json({ data: { payments: [] } })
+    const r = await dbQuery(
+      `SELECT p.id, p.payment_number, p.amount, p.paid_at, p.payment_method, p.paid_via,
+              p.received_from_name, p.sender_bank_name, p.sender_account_last4,
+              p.reference_no, p.transaction_id, p.notes, p.status, p.invoice_id,
+              i.invoice_number
+         FROM public.payments p
+         LEFT JOIN public.invoices i ON i.id = p.invoice_id
+        WHERE p.customer_id = $1
+          AND p.is_internal IS NOT TRUE          -- andaruni adjustment customer ki raseed nahi
+          AND p.merged_into_id IS NULL           -- jo doosri me mila di gayi, wo do baar na gine
+        ORDER BY p.paid_at DESC NULLS LAST
+        LIMIT 100`, [link.customer_id])
+    res.json({ data: { payments: r.rows } })
+  }))
+
+  /* ── Printshop ki khabrein (ghanti) ──────────────────────────────────────
+     Payment, shipped, delivered, stuck, claim — sab Printshop ka apna nizam
+     banata hai. Yahan sirf parh kar CRM ki ghanti me dikhayi jati hain. */
+
+  // CRM ka agent Printshop me kaun hai — email se. Ek baar dekh kar yaad rakh
+  // lete hain: ye har minute chalne wali poll par chalta hai.
+  // Printshop ke app ka pata — khabar ka raasta isi ke aage lagta hai.
+  const PS_WEB = (process.env.PRINTSHOP_WEB_URL || 'https://printshop.decoinkssuite.com')
+    .replace(/\/+$/, '')
+  const psUserCache = new Map()
+  const PS_MISS_RETRY = 5 * 60 * 1000   // naya agent Printshop me bane to CRM use dekh le
+  async function psUserId(email) {
+    const key = String(email || '').trim().toLowerCase()
+    if (!key) return null
+    const hit = psUserCache.get(key)
+    if (hit && (hit.id || Date.now() - hit.at < PS_MISS_RETRY)) return hit.id
+    const id = await dbQuery(
+      `SELECT id FROM public.users WHERE LOWER(email) = $1 AND is_active IS NOT FALSE LIMIT 1`, [key])
+      .then((r) => r.rows[0]?.id || null).catch(() => null)
+    psUserCache.set(key, { id, at: Date.now() })
+    return id
+  }
+
+  router.get('/notifications', wrap(async (req, res) => {
+    const uid = await psUserId(req.user?.email)
+    if (!uid) return res.json({ rows: [], unread: 0, linked: false })
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20))
+    const [rows, unread] = await Promise.all([
+      dbQuery(
+        `SELECT id, type, title, body, link, created_at, read_at
+           FROM public.notifications WHERE user_id = $1
+          ORDER BY created_at DESC, id DESC LIMIT $2`, [uid, limit]).then((r) => r.rows),
+      dbQuery(
+        `SELECT COUNT(*)::int n FROM public.notifications WHERE user_id = $1 AND read_at IS NULL`,
+        [uid]).then((r) => r.rows[0]?.n || 0),
+    ])
+    res.json({ rows, unread, linked: true, base: PS_WEB })
+  }))
+
+  router.post('/notifications/read-all', wrap(async (req, res) => {
+    const uid = await psUserId(req.user?.email)
+    if (uid) {
+      await dbQuery(
+        `UPDATE public.notifications SET read_at = NOW() WHERE user_id = $1 AND read_at IS NULL`, [uid])
+    }
+    res.json({ ok: true })
+  }))
+
+  router.post('/notifications/:id/read', wrap(async (req, res) => {
+    const uid = await psUserId(req.user?.email)
+    // Sirf apni hi khabar par nishan — id kisi aur ki ho to kuch nahi hota.
+    if (uid && /^\d+$/.test(String(req.params.id))) {
+      await dbQuery(
+        `UPDATE public.notifications SET read_at = NOW()
+          WHERE user_id = $1 AND id = $2 AND read_at IS NULL`, [uid, req.params.id])
+    }
+    res.json({ ok: true })
+  }))
+
+  router.get('/blockers/:cid', wrap(async (req, res) => {
+    const [link, bundle] = await Promise.all([
+      readLink(req.params.cid).catch(() => ({})),
+      getLeadBundle(req.params.cid).catch(() => null),
+    ])
+    const v = {
+      ...(bundle?.lead || {}), ...(bundle?.customer || {}), ...(bundle?.product || {}),
+      ...(bundle?.shipping || {}), ...(bundle?.quote || {}), ...(bundle?.invoice || {}),
+      ...(bundle?.payment || {}), ...(bundle?.order || {}),
+    }
+    const has = (x) => x != null && String(x).trim() !== ''
+    const ship = v.shipping_address || {}
+    const zip = typeof ship === 'object' ? ship.zip : v.zip_code
+    const missing = []
+    if (!has(zip)) missing.push({ key: 'zip', label: 'Shipping ZIP', tab: 'lead', level: 'warn' })
+    if (!has(v.required_delivery_date) && !has(v.event_date)) {
+      missing.push({ key: 'date', label: 'Delivery date', tab: 'lead', level: 'warn' })
+    }
+    // Panel bhi yehi dekhta hai: is customer ki koi bhi quotation bani ya nahi.
+    let hasQuote = !!link?.quotation_id
+    if (!hasQuote && link?.customer_id) {
+      hasQuote = await dbQuery(
+        `SELECT 1 FROM public.quotations WHERE customer_id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [link.customer_id]).then((r) => r.rows.length > 0).catch(() => false)
+    }
+    if (!hasQuote) missing.push({ key: 'quote', label: 'Quote', tab: 'quote', level: 'block' })
+    res.json({ missing })
+  }))
+
   router.get('/lead/:cid', wrap(async (req, res) => {
     // readLink and the panel bundle don't depend on each other — run them together.
     const [link, bundle] = await Promise.all([
@@ -575,16 +725,15 @@ export function printshopRoutes({ authRequired }) {
   // panel can show which were paid. The URL token is shown once at creation and
   // is not recoverable, so old links list their amount + status, not a copyable
   // link — the same as Printshop's own screen.
+  //
+  // Asked of Printshop rather than read from the table: Printshop holds the key
+  // that turns each stored token back into its URL, so the agent can copy the
+  // same link again — and it reports the payment each paid link became.
   router.get('/payment-links/advance', wrap(async (req, res) => {
     const customerId = req.query.customer_id
     if (!customerId) return res.json({ data: [] })
-    const { rows } = await dbQuery(
-      `SELECT id, amount, item_amount, shipping_amount, currency, description,
-              status, paid_at, created_at
-         FROM public.payment_links
-        WHERE customer_id = $1 AND invoice_id IS NULL AND status <> 'void'
-        ORDER BY created_at DESC LIMIT 50`, [customerId])
-    res.json({ data: rows })
+    res.json({ data: await printshop(
+      `/api/payment-links/service/advance?customer_id=${encodeURIComponent(customerId)}`) })
   }))
 
   /* ── Sales orders ──────────────────────────────────────────────────────── */
@@ -645,6 +794,55 @@ export function printshopRoutes({ authRequired }) {
       method: 'POST',
       body: { dataBase64: req.body?.dataBase64, fileName: req.body?.fileName },
     }) })
+  }))
+
+  /* ── Shipments ─────────────────────────────────────────────────────────────
+   * Every Printshop shipment for this conversation's customer, newest first —
+   * tracking number, carrier, status, ETA, last scan — for the Lead Details
+   * Shipment tab. A shipment reaches the customer through its order or through
+   * shipment_orders; a chat not yet tied to a Printshop customer falls back to the
+   * name printed on the shipment, and says so. */
+  router.get('/shipments/:cid', wrap(async (req, res) => {
+    const link = await readLink(req.params.cid)
+    const cols = `s.id, s.shipment_number, s.status, s.carrier, s.service_type, s.tracking_number,
+      s.tracking_status, s.substatus, s.status_details, s.ship_date, s.estimated_delivery,
+      s.delivered_date, s.last_scan_city, s.last_scan_state, s.tracking_synced_at, s.label_url,
+      s.recipient_name, s.customer_name, s.ship_to_city, s.ship_to_state, s.ship_to_postal_code,
+      s.is_return, s.created_at, s.tracking_history,
+      COALESCE(o.order_number, (SELECT o2.order_number FROM public.shipment_orders so
+                                  JOIN public.orders o2 ON o2.id = so.order_id
+                                 WHERE so.shipment_id = s.id ORDER BY so.is_primary DESC NULLS LAST LIMIT 1)) AS order_number`
+    const order = 'ORDER BY COALESCE(s.ship_date::timestamptz, s.created_at) DESC, s.created_at DESC LIMIT 25'
+    let rows = [], matchedBy = null
+    if (link.customer_id) {
+      rows = (await dbQuery(
+        `SELECT ${cols} FROM public.shipments s LEFT JOIN public.orders o ON o.id = s.order_id
+          WHERE s.deleted_at IS NULL
+            AND (o.customer_id = $1
+                 OR EXISTS (SELECT 1 FROM public.shipment_orders so JOIN public.orders o2 ON o2.id = so.order_id
+                             WHERE so.shipment_id = s.id AND o2.customer_id = $1))
+          ${order}`, [link.customer_id])).rows
+      matchedBy = 'customer'
+    }
+    const name = String(findById('conversations', req.params.cid)?.name || '').trim()
+    if (!rows.length && name.length > 3) {
+      rows = (await dbQuery(
+        `SELECT ${cols} FROM public.shipments s LEFT JOIN public.orders o ON o.id = s.order_id
+          WHERE s.deleted_at IS NULL AND lower(trim(s.customer_name)) = lower($1)
+          ${order}`, [name])).rows
+      matchedBy = rows.length ? 'name' : matchedBy
+    }
+    res.json({ data: {
+      customer_id: link.customer_id,
+      matched_by: matchedBy,
+      shipments: rows.map((s) => ({ ...s, tracking_url: trackingUrl(s.carrier, s.tracking_number) })),
+    } })
+  }))
+
+  /* Fresh carrier status for one shipment — Printshop's own Shippo refresh. */
+  router.post('/shipments/:id/track', wrap(async (req, res) => {
+    const data = await printshop(`/api/crm/shipments/${encodeURIComponent(req.params.id)}/track`, { method: 'POST', body: {} })
+    res.json({ data: { ...data, tracking_url: trackingUrl(data?.carrier, data?.tracking_number) } })
   }))
 
   return router
