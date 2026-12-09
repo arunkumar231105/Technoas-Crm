@@ -1,39 +1,38 @@
 // ============================================================
-// Order Fulfillment & Shipping Planner (owner ka mockup, 9 Dec 2026) — abhi SIRF UI.
-// Owner: "add order ka button nahi, data auto aayega, side bar (Shipping Rate Calculator)
-// ignore karo, baaki UI bilkul same. Functionality baad me samjhaunga."
+// Order Fulfillment & Shipping Planner (owner ka mockup, 9 Dec 2026).
 //
-// Data abhi nahi: `rows` khali hai, stat cards 0 dikhate hain, buttons "Coming soon".
-// Data jodna ho to: ROWS ko asal sales orders se bharo (shakal neeche `COLUMNS` / Row jaisi),
-// STATS ko ginti se, aur FACTORIES / CARRIERS / SERVICES / EVENT_TYPES ko options se.
-// Row ki shakal:
-//   { id, customer, so, productType, qty, orderType: 'General'|'Birthday Event', eventType,
-//     delivery: 'YYYY-MM-DD', commitment: 'YYYY-MM-DD', priority: 'High'|'Medium'|'Low',
-//     factory, carrier, service, status: 'Open'|'Hold'|'Done' }
+// Data (owner, 10 Dec 2026): jab agent sales order Save karta hai wo Printshop mein
+// save hota hai, phir ek lazmi popup (PlannerDetailsDialog) Delivery Requirement,
+// Commitment aur Order Type leta hai. Yahan har order ek row hai: customer, SO #,
+// product type (DTF / Customer Apparel), qty Printshop se live; dates + order type
+// popup se; Priority har baar dates se banti hai (2 din ya kam / late = High, 6 din
+// tak = Medium, baqi Low), isliye din guzarne par khud badalti hai. Event Type column
+// hata diya gaya. Factory / Carrier / Service abhi khali (shipment ka kaam baad mein).
+// Dono dates ki nazdeek wali date se priority; order shipped/delivered = Done.
 // ============================================================
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ShoppingCart, Box, Pause, Check, Truck, CalendarDays, ClipboardList, Factory, Handshake, Search,
-  ChevronDown, ChevronLeft, ChevronRight, Pencil, Save, Tag,
+  ChevronDown, ChevronLeft, ChevronRight, Pencil, Save, Tag, TriangleAlert,
 } from 'lucide-react'
 import SidebarCrm from '../components/SidebarCrm.jsx'
 import TopBarUser from '../components/TopBarUser.jsx'
+import PlannerDetailsDialog from '../components/printshop/PlannerDetailsDialog.jsx'
+import { printshop } from '../lib/printshop.js'
 
 const SOON = 'Coming soon'
 const PURPLE = 'bg-[#6b46f2] hover:bg-[#5b36e2]'
 
-// ---- options (khali — data aane par bharna) ----
-const EVENT_TYPES = []
+// ---- options ----
 const PRIORITIES = ['High', 'Medium', 'Low']
 const STATUSES = ['Open', 'Hold', 'Done']
 const FACTORIES = []
 const CARRIERS = []
 const SERVICES = []
-const ROWS = []
 
 // ---- pills (screenshot jaise rang) ----
 const PRIORITY_CLS = { High: 'bg-rose-50 text-rose-600', Medium: 'bg-amber-50 text-amber-600', Low: 'bg-lime-50 text-lime-700' }
-const ORDER_TYPE_CLS = { General: 'bg-sky-50 text-sky-700', 'Birthday Event': 'bg-violet-50 text-violet-600' }
+const ORDER_TYPE_CLS = { General: 'bg-sky-50 text-sky-700', 'Birthday Event': 'bg-violet-50 text-violet-600', Memorial: 'bg-slate-100 text-slate-700', School: 'bg-amber-50 text-amber-700', Brand: 'bg-emerald-50 text-emerald-700', Ministry: 'bg-indigo-50 text-indigo-700', Team: 'bg-rose-50 text-rose-600', Holiday: 'bg-lime-50 text-lime-700' }
 const STATUS_CLS = { Open: 'bg-sky-50 text-sky-700', Hold: 'bg-amber-50 text-amber-600', Done: 'bg-emerald-50 text-emerald-600' }
 export const Pill = ({ cls, children }) => <span className={`inline-flex items-center justify-center whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-semibold ${cls || 'bg-slate-100 text-slate-600'}`}>{children}</span>
 export const PriorityPill = ({ v }) => <Pill cls={PRIORITY_CLS[v]}>{v}</Pill>
@@ -75,40 +74,41 @@ const COLUMNS = [
   { key: 'productType', label: 'Product Type' },
   { key: 'qty', label: 'Qty', right: true },
   { key: 'orderType', label: 'Order Type', center: true },
-  { key: 'eventType', label: 'Event Type' },
   { key: 'delivery', label: <>Delivery<br />Requirement</>, center: true },
   { key: 'commitment', label: 'Commitment' },
   { key: 'priority', label: 'Priority', center: true },
-  { key: 'factory', label: <>Factory<br /><span className="font-normal text-slate-500">(Recommended)</span></>, center: true },
-  { key: 'carrier', label: <>Carrier<br /><span className="font-normal text-slate-500">(Recommended)</span></>, center: true },
-  { key: 'service', label: <>Service<br /><span className="font-normal text-slate-500">(Recommended)</span></>, center: true },
+  { key: 'factory', label: <>Factory<br /><span className="text-[10px] font-normal text-slate-500">(Recommended)</span></>, center: true },
+  { key: 'carrier', label: <>Carrier<br /><span className="text-[10px] font-normal text-slate-500">(Recommended)</span></>, center: true },
+  { key: 'service', label: <>Service<br /><span className="text-[10px] font-normal text-slate-500">(Recommended)</span></>, center: true },
   { key: 'status', label: 'Status', center: true },
   { key: 'action', label: 'Action', center: true },
 ]
 
-function Row({ r, i, checked, onCheck, selected, onSelect }) {
-  const td = 'px-2 py-2.5 text-[12.5px] text-slate-800 align-middle'
+function Row({ r, i, checked, onCheck, selected, onSelect, onEdit }) {
+  const td = 'px-1.5 py-2.5 text-[12.5px] text-slate-800 align-middle'
   return (
     <tr onClick={() => onSelect(r.id)} className={`cursor-pointer border-t border-slate-100 ${selected ? 'bg-violet-50/60' : 'hover:bg-slate-50'}`}>
       <td className={td} onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={checked} onChange={() => onCheck(r.id)} className="h-4 w-4 rounded border-slate-300 accent-[#6b46f2]" /></td>
       <td className={td}>{i + 1}</td>
-      <td className={`${td} whitespace-nowrap`}>{r.customer}</td>
+      <td className={`${td} max-w-[150px] truncate`} title={r.customer}>{r.customer}</td>
       <td className={`${td} whitespace-nowrap font-semibold text-[#6b46f2]`}>{r.so}</td>
       <td className={`${td} whitespace-nowrap`}>{r.productType}</td>
       <td className={`${td} text-right tabular-nums`}>{Number(r.qty || 0).toLocaleString()}</td>
-      <td className={`${td} text-center`}><OrderTypePill v={r.orderType} /></td>
-      <td className={td}>{r.eventType}</td>
+      <td className={`${td} text-center`} onClick={(e) => e.stopPropagation()}>
+        {r.orderType ? <OrderTypePill v={r.orderType} />
+          : <button type="button" onClick={() => onEdit(r)} className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-amber-50 px-2 py-1 text-[11.5px] font-semibold text-amber-700 hover:bg-amber-100"><TriangleAlert size={12} /> Add details</button>}
+      </td>
       <td className={`${td} whitespace-nowrap text-center`}>{fmtDate(r.delivery)}</td>
       <td className={`${td} whitespace-nowrap`}>{fmtDate(r.commitment)}</td>
-      <td className={`${td} text-center`}><PriorityPill v={r.priority} /></td>
-      <td className={td} onClick={(e) => e.stopPropagation()}><Select small value={r.factory || ''} options={FACTORIES} placeholder={r.factory || 'Select…'} className="w-[110px]" /></td>
-      <td className={td} onClick={(e) => e.stopPropagation()}><Select small value={r.carrier || ''} options={CARRIERS} placeholder={r.carrier || 'Select…'} className="w-[84px]" /></td>
-      <td className={td} onClick={(e) => e.stopPropagation()}><Select small value={r.service || ''} options={SERVICES} placeholder={r.service || 'Select…'} className="w-[96px]" /></td>
+      <td className={`${td} text-center`} title={r.daysLeft == null ? '' : r.daysLeft < 0 ? `${-r.daysLeft} day(s) late` : r.daysLeft === 0 ? 'Due today' : `${r.daysLeft} day(s) left`}>{r.priority ? <PriorityPill v={r.priority} /> : <span className="text-slate-400">—</span>}</td>
+      <td className={td} onClick={(e) => e.stopPropagation()}><Select small value={r.factory || ''} options={FACTORIES} placeholder={r.factory || 'Select…'} className="w-[88px]" /></td>
+      <td className={td} onClick={(e) => e.stopPropagation()}><Select small value={r.carrier || ''} options={CARRIERS} placeholder={r.carrier || 'Select…'} className="w-[72px]" /></td>
+      <td className={td} onClick={(e) => e.stopPropagation()}><Select small value={r.service || ''} options={SERVICES} placeholder={r.service || 'Select…'} className="w-[80px]" /></td>
       <td className={`${td} text-center`}><StatusPill v={r.status} /></td>
       <td className={td} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-center gap-1.5">
           <button type="button" title={SOON} className="grid h-8 w-8 place-items-center rounded-lg border border-violet-200 bg-violet-50 text-[#6b46f2]"><Truck size={16} /></button>
-          <button type="button" title={SOON} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 bg-white text-slate-700"><Pencil size={15} /></button>
+          <button type="button" title="Edit delivery details" onClick={() => onEdit(r)} className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"><Pencil size={15} /></button>
         </div>
       </td>
     </tr>
@@ -118,7 +118,12 @@ function Row({ r, i, checked, onCheck, selected, onSelect }) {
 export default function ShippingPlanner() {
   const [tab, setTab] = useState('orders')
   const [q, setQ] = useState('')
-  const [eventType, setEventType] = useState('')
+  const [orderType, setOrderType] = useState('')
+  const [all, setAll] = useState([])
+  const [today, setToday] = useState('')
+  const [loaded, setLoaded] = useState(false)
+  const [loadErr, setLoadErr] = useState('')
+  const [edit, setEdit] = useState(null)
   const [priority, setPriority] = useState('')
   const [status, setStatus] = useState('')
   const [perPage, setPerPage] = useState('10')
@@ -127,25 +132,47 @@ export default function ShippingPlanner() {
   const [selected, setSelected] = useState(null)
   const [fin, setFin] = useState({ factory: '', carrier: '', service: '' })
 
+  const load = useCallback(() => {
+    printshop.planner.list().then((r) => {
+      setAll((r.data || []).map((x) => ({
+        id: x.order_id, orderId: x.order_id, so: x.order_number, customer: x.customer_name,
+        productType: x.product_type, qty: x.qty, orderType: x.order_type,
+        delivery: x.delivery_requirement, commitment: x.commitment,
+        priority: x.priority, status: x.status, daysLeft: x.days_left, needsDetails: x.details_needed,
+      })))
+      setToday(r.today || ''); setLoadErr(''); setLoaded(true)
+    }).catch((e) => { setLoadErr(e?.message || 'Could not load the planner'); setLoaded(true) })
+  }, [])
+  // Live: loaded now, again every minute and whenever the tab is looked at again, so a
+  // freshly saved order — and a priority that changed with the date — shows by itself.
+  useEffect(() => {
+    load()
+    const t = setInterval(() => { if (!document.hidden) load() }, 60000)
+    const vis = () => { if (!document.hidden) load() }
+    document.addEventListener('visibilitychange', vis)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', vis) }
+  }, [load])
+  const ROWS = all
+  const orderTypes = useMemo(() => [...new Set(all.map((r) => r.orderType).filter(Boolean))].sort(), [all])
+
   const rows = useMemo(() => ROWS.filter((r) => {
     if (q && !`${r.customer} ${r.so}`.toLowerCase().includes(q.toLowerCase())) return false
-    if (eventType && r.eventType !== eventType) return false
+    if (orderType && r.orderType !== orderType) return false
     if (priority && r.priority !== priority) return false
     if (status && r.status !== status) return false
     return true
-  }), [q, eventType, priority, status])
+  }), [ROWS, q, orderType, priority, status])
   const size = Number(perPage) || 10
   const pages = Math.max(1, Math.ceil(rows.length / size))
   const shown = rows.slice((page - 1) * size, page * size)
   const sel = ROWS.find((r) => r.id === selected) || null
-  const today = new Date().toISOString().slice(0, 10)
   const stats = {
     total: ROWS.length,
     open: ROWS.filter((r) => r.status === 'Open').length,
     hold: ROWS.filter((r) => r.status === 'Hold').length,
     done: ROWS.filter((r) => r.status === 'Done').length,
     high: ROWS.filter((r) => r.priority === 'High').length,
-    due: ROWS.filter((r) => r.commitment === today).length,
+    due: ROWS.filter((r) => r.status === 'Open' && r.daysLeft === 0).length,
   }
   const allOnPage = shown.length > 0 && shown.every((r) => checked.has(r.id))
   const toggle = (id) => setChecked((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -210,14 +237,14 @@ export default function ShippingPlanner() {
                       className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-3 pr-10 text-[13px] text-slate-800 placeholder:text-slate-500 focus:border-[#6b46f2] focus:outline-none" />
                     <Search size={18} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-700" />
                   </label>
-                  <div className="w-[160px]"><div className={label}>Event Type</div><Select value={eventType} onChange={(v) => { setEventType(v); setPage(1) }} options={EVENT_TYPES} className="mt-1" /></div>
+                  <div className="w-[160px]"><div className={label}>Order Type</div><Select value={orderType} onChange={(v) => { setOrderType(v); setPage(1) }} options={orderTypes} className="mt-1" /></div>
                   <div className="w-[160px]"><div className={label}>Priority</div><Select value={priority} onChange={(v) => { setPriority(v); setPage(1) }} options={PRIORITIES} className="mt-1" /></div>
                   <div className="w-[160px]"><div className={label}>Status</div><Select value={status} onChange={(v) => { setStatus(v); setPage(1) }} options={STATUSES} className="mt-1" /></div>
                 </div>
 
                 {/* table */}
                 <div className="mt-4 overflow-x-auto rounded-xl border border-slate-100">
-                  <table className="w-full min-w-[1180px] border-collapse">
+                  <table className="w-full min-w-[1100px] border-collapse">
                     <thead className="bg-slate-50">
                       <tr>
                         <th className="w-9 px-2 py-2.5 text-left"><input type="checkbox" checked={allOnPage} onChange={toggleAll} disabled={!shown.length} aria-label="Select all on this page" className="h-4 w-4 rounded border-slate-300 accent-[#6b46f2]" /></th>
@@ -228,13 +255,13 @@ export default function ShippingPlanner() {
                     </thead>
                     <tbody>
                       {shown.map((r, i) => (
-                        <Row key={r.id} r={r} i={(page - 1) * size + i} checked={checked.has(r.id)} onCheck={toggle} selected={selected === r.id} onSelect={setSelected} />
+                        <Row key={r.id} r={r} i={(page - 1) * size + i} checked={checked.has(r.id)} onCheck={toggle} selected={selected === r.id} onSelect={setSelected} onEdit={setEdit} />
                       ))}
                       {!shown.length && (
                         <tr><td colSpan={COLUMNS.length + 1} className="px-4 py-16 text-center">
                           <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-violet-50 text-[#6b46f2]"><ShoppingCart size={22} /></div>
-                          <div className="mt-3 text-[14px] font-semibold text-slate-700">No orders yet</div>
-                          <div className="text-[12.5px] text-slate-500">Sales orders will appear here automatically.</div>
+                          <div className="mt-3 text-[14px] font-semibold text-slate-700">{!loaded ? 'Loading…' : loadErr ? 'Could not load orders' : ROWS.length ? 'No orders match' : 'No orders yet'}</div>
+                          <div className="text-[12.5px] text-slate-500">{loadErr || (ROWS.length ? 'Change the search or filters.' : 'Sales orders will appear here automatically.')}</div>
                         </td></tr>
                       )}
                     </tbody>
@@ -266,6 +293,12 @@ export default function ShippingPlanner() {
             )}
           </section>
         </div>
+
+        {edit && (
+          <PlannerDetailsDialog required={false} order={{ id: edit.orderId, order_number: edit.so }}
+            initial={{ delivery_requirement: edit.delivery || '', commitment: edit.commitment || '', order_type: edit.orderType || '' }}
+            onClose={() => setEdit(null)} onDone={() => { setEdit(null); load() }} />
+        )}
 
         {/* Supervisor Finalization */}
         <footer className="mx-6 mb-3 flex shrink-0 flex-wrap items-end gap-3 rounded-2xl xl:flex-nowrap border border-slate-200 bg-white px-5 py-3 shadow-sm">
