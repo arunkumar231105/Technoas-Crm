@@ -135,7 +135,10 @@ export function PrintshopCustomerForm({ conversationId, prefill, existingCustome
   const [contacts, setContacts] = useState([])
   const [errors, setErrors] = useState({})
   const [saved, setSaved] = useState(existingCustomer || null)
-  const set = (key, value) => setForm((v) => ({ ...v, [key]: value }))
+  // The same-name customer a refused Save collided with — usually this very
+  // buyer ordering again, so the agent is offered to link rather than re-create.
+  const [onFile, setOnFile] = useState(null)
+  const set =(key, value) => setForm((v) => ({ ...v, [key]: value }))
 
   // A conversation that already produced a customer shows that customer, not a
   // blank form — the agent should see what Printshop holds, and can still edit
@@ -181,7 +184,7 @@ export function PrintshopCustomerForm({ conversationId, prefill, existingCustome
     })) : [])
   }, [existingCustomer])
 
-  const save = async () => {
+  const save = async ({ allowDuplicate = false } = {}) => {
     const errs = validateCustomer(form, sameAsShipping)
     if (Object.keys(errs).length) {
       setErrors(errs)
@@ -220,13 +223,29 @@ export function PrintshopCustomerForm({ conversationId, prefill, existingCustome
         mobile_number: form.mobile_number || null, preferred_language: form.preferred_language,
         customer_segment: form.customer_segment, tier: form.tier,
         same_as_shipping: sameAsShipping, addresses,
+        ...(allowDuplicate ? { allow_duplicate_name: true } : {}),
       }
       const customer = await printshop.customers.create(conversationId, payload)
+      setOnFile(null)
       setSaved(customer)
       onSaved?.(customer)
       notify?.(`Customer ${customer.customer_number} created in Printshop`, 'success')
     } catch (e) {
+      if (e?.status === 409 && e?.data?.existing) setOnFile(e.data.existing)
       notify?.(e?.message || 'Customer could not be created', 'error')
+    } finally { setSaving(false) }
+  }
+
+  const linkExisting = async () => {
+    setSaving(true)
+    try {
+      const customer = await printshop.customers.link(conversationId, onFile.id)
+      setOnFile(null)
+      setSaved(customer)
+      onSaved?.(customer)
+      notify?.(`This chat is now linked to ${customer.customer_number}`, 'success')
+    } catch (e) {
+      notify?.(e?.message || 'Could not link the customer', 'error')
     } finally { setSaving(false) }
   }
 
@@ -310,11 +329,26 @@ export function PrintshopCustomerForm({ conversationId, prefill, existingCustome
         </p>
       </div>
       <div className="ns-header-actions">
-        <button className="lb-action-btn lb-action-primary" disabled={saving} onClick={save}>
+        <button className="lb-action-btn lb-action-primary" disabled={saving} onClick={() => save()}>
           {saving ? 'Saving…' : saved ? 'Save Changes' : 'Save Customer'}
         </button>
       </div>
     </div>
+
+    {onFile && !saved && (
+      <div style={{ margin: '12px 0', padding: '12px 14px', border: '1px solid #fcd34d', background: '#fffbeb', borderRadius: 8, fontSize: 13, color: '#78350f' }}>
+        <strong>{onFile.customer_number}</strong> is already on file as “{onFile.name}”. If this is the same
+        buyer ordering again, link this chat to them — no new customer is needed.
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+          <button type="button" className="lb-action-btn lb-action-primary" disabled={saving} onClick={linkExisting}>
+            Link this chat to {onFile.customer_number}
+          </button>
+          <button type="button" className="lb-action-btn" disabled={saving} onClick={() => save({ allowDuplicate: true })}>
+            Different person — save as new
+          </button>
+        </div>
+      </div>
+    )}
 
     <div className="ncust-grid">
       <div className="ncust-col">

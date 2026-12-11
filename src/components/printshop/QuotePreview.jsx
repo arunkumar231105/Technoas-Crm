@@ -10,7 +10,7 @@
 // attach artwork yet, so on a CRM-created quote those cells read "—".
 // ============================================================
 import { useEffect, useState } from 'react'
-import { printshop } from '../../lib/printshop.js'
+import { printshop, psImgFallback, paymentMethodLabel } from '../../lib/printshop.js'
 import { scopeCss } from './scopeCss.js'
 import { downloadPdf } from './docExport.js'
 
@@ -46,7 +46,7 @@ const colorHex = (c) => ({
 // An artwork cell. Printshop opens a lightbox from here; the preview only has to
 // show the image, so it renders the image or the same em-dash placeholder.
 const Art = ({ src, alt }) => src
-  ? <img className="art-img" src={src} alt={alt} />
+  ? <img className="art-img" src={src} alt={alt} onError={psImgFallback} />
   : <div className="art-empty">—</div>
 
 // ── CSS — copied verbatim from Printshop's QuotePrintPage ────────────────────
@@ -431,7 +431,7 @@ export function QuotePreview({ quotationId, quote: given, onClose, notify }) {
               <div className="ic-box" style={{ background: '#0891b2', fontSize: 10 }}>💳</div>
               <span className="ic-label">Payment Method</span>
             </div>
-            <div className="pay-meth-val">{quote.payment_method || 'Bank Transfer'}</div>
+            <div className="pay-meth-val">{paymentMethodLabel(quote.payment_method) || 'Bank Transfer'}</div>
           </div>
         </div>
 

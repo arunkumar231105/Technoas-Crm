@@ -5,6 +5,7 @@ import TopBarUser from '../components/TopBarUser.jsx'
 import BackButton from '../components/BackButton.jsx'
 import { api } from '../lib/api.js'
 import { useToast } from '../components/ToastContext.jsx'
+import ChatDatasetTable from '../components/ChatDatasetTable.jsx'
 
 // ---- option lists (AI-mapping spec) ----
 const INTENTS = ['payment_sent','payment_received','price_offered','price_requested','discount_request','request_proof','payment_detail','order_intent','question','acknowledge','thanks_closing','complaint','follow_up','other']
@@ -17,7 +18,7 @@ const SENTIMENT = ['positive','neutral','negative']
 const URGENCY = ['low','medium','high']
 const ACTIONS = ['','Verify Payment (Await Confirmation)','Send Quote','Request Artwork','Request Payment Proof','Follow Up','Provide Pricing','Escalate to Human','No Action']
 const PAGE = 24
-const SEC_IDS = ['msg', 'airef', 'intent', 'commercial', 'stage', 'action']
+const SEC_IDS = ['msg', 'reply', 'airef', 'intent', 'commercial', 'stage', 'action']
 
 const STATUS_BADGE = {
   reviewed: { t: 'Reviewed', c: 'bg-emerald-50 text-emerald-700' },
@@ -42,7 +43,11 @@ const MsgRow = memo(function MsgRow({ msg, n, selected, onSelect }) {
       </div>
       <div className="mt-1 line-clamp-1 pl-8 text-xs text-slate-600">{msg.body}</div>
       <div className="mt-1.5 flex items-center justify-between pl-8">
-        <span className="text-[10px] font-medium"><span className="text-slate-400">AI Intent: </span><span className="text-violet-600">{msg.primary_intent ? titleCase(msg.primary_intent) : '—'}</span></span>
+        <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-medium">
+          {msg.order_no && <span className="shrink-0 rounded bg-sky-50 px-1.5 py-px font-bold text-sky-700" title="Which order this message belongs to">{String(msg.order_no).replace(/^Order\s*/i, '#')}</span>}
+          <span className="truncate"><span className="text-slate-400">AI Intent: </span><span className="text-violet-600">{msg.primary_intent ? titleCase(msg.primary_intent) : '—'}</span></span>
+          {msg.has_suggestion && <span title={msg.best_choice ? `Reviewed: ${msg.best_choice === 'ai' ? 'AI reply better' : msg.best_choice === 'agent' ? 'agent reply fine' : 'own reply written'}` : 'AI suggested a reply'} className="shrink-0">{msg.best_choice ? '✅' : '💡'}</span>}
+        </span>
         <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${b.c}`}>{b.t}</span>
       </div>
     </button>
@@ -105,6 +110,39 @@ export default function AiMapping() {
   const [customer, setCustomer] = useState('')   // selected customer_id ('' = all)
   const [orders, setOrders] = useState([])
   const [orderFilter, setOrderFilter] = useState('')   // navigator: filter messages by tagged order_no
+  const [chatOrders, setChatOrders] = useState([])     // AI ke "Order 1, 2…" is customer ki chat me
+  const [job, setJob] = useState(null)                 // "AI se poori chat map karo" ki progress
+  const [ownReply, setOwnReply] = useState('')         // reviewer ka apna behtar jawab
+  const [writeOwn, setWriteOwn] = useState(false)
+  // Customer chuna ho to: ek message ka review, ya poori chat ek table me (edit + Training Bot Dataset).
+  const [view, setView] = useState(() => { try { return localStorage.getItem('aim-view') === 'table' ? 'table' : 'one' } catch { return 'one' } })
+  const switchView = (v) => { setView(v); try { localStorage.setItem('aim-view', v) } catch { /* private */ } }
+  const [dsStats, setDsStats] = useState(null)
+  // Kaunsa model chat map kare (owner, 17 Nov 2026) — wahi setting jo Settings › AI Models me "AI Mapping".
+  const [mcfg, setMcfg] = useState(null)          // { models, chosen, effective, default }
+  const [mtest, setMtest] = useState(null)        // { model, ok, why, ms, busy }
+  const loadModels = useCallback(() => {
+    api.get('/api/ai/model-config').then((d) => {
+      const f = (d.features || []).find((x) => x.key === 'ai_mapping') || {}
+      setMcfg({ models: d.models || [], chosen: f.chosen || '', effective: f.effective || '', default: f.default || '' })
+    }).catch(() => {})
+  }, [])
+  useEffect(() => { loadModels() }, [loadModels])
+  const chooseModel = async (model) => {
+    try {
+      const r = await api.put('/api/ai/model-config', { key: 'ai_mapping', model })
+      setMcfg((c) => ({ ...c, chosen: r.chosen || '', effective: r.effective }))
+      setMtest(null)
+      toast(`AI Mapping will use ${r.effective}`, 'success')
+    } catch (e) { toast(e.message, 'error') }
+  }
+  const testModel = async () => {
+    const model = mcfg?.effective
+    if (!model) return
+    setMtest({ model, busy: true })
+    try { const r = await api.post('/api/ai/model-test', { model }); setMtest({ model, ...r }) }
+    catch (e) { setMtest({ model, ok: false, why: 'error', error: e.message }) }
+  }
   const [list, setList] = useState([])
   const [counts, setCounts] = useState({})
   const [selId, setSelId] = useState(null)
@@ -136,6 +174,7 @@ export default function AiMapping() {
       .finally(() => { if (rid === reqIdRef.current) setListLoading(false) })
   }, [tab, q, sort, page, customer, orderFilter, toast])
   useEffect(() => { loadStats() }, [loadStats])
+  useEffect(() => { api.get('/api/ai-mapping/dataset/stats').then(setDsStats).catch(() => {}) }, [view, customer])
   useEffect(() => { api.get('/api/ai-mapping/customers').then(r => setCustomers(r.customers || [])).catch(() => {}) }, [])
   // selected customer → load their orders + show their FULL history from the start (oldest first)
   useEffect(() => {
@@ -144,6 +183,39 @@ export default function AiMapping() {
     setSort('oldest')   // customer chuno to messages shuru se (connect hone se aaj tak)
     api.get(`/api/ai-mapping/orders?customer=${encodeURIComponent(customer)}`).then(r => setOrders(r.orders || [])).catch(() => setOrders([]))
   }, [customer])
+  const loadChatOrders = useCallback(() => {
+    if (!customer) { setChatOrders([]); return }
+    api.get(`/api/ai-mapping/chat-orders?customer=${encodeURIComponent(customer)}`).then(r => setChatOrders(r.orders || [])).catch(() => setChatOrders([]))
+  }, [customer])
+  useEffect(() => { loadChatOrders() }, [loadChatOrders])
+  useEffect(() => {
+    setJob(null)
+    if (!customer) return
+    api.get(`/api/ai-mapping/auto-map?customer=${encodeURIComponent(customer)}`).then(r => setJob(r.job || null)).catch(() => {})
+  }, [customer])
+  // Chal raha ho to har 2 second haal; khatam hote hi list, ginti aur orders taaza.
+  const running = job && (job.status === 'running' || job.status === 'queued')
+  useEffect(() => {
+    if (!running || !customer) return
+    const t = setInterval(() => {
+      api.get(`/api/ai-mapping/auto-map?customer=${encodeURIComponent(customer)}`).then(r => {
+        const j = r.job || null
+        setJob(j)
+        if (j && j.status !== 'running' && j.status !== 'queued') {
+          loadList(); loadStats(); loadChatOrders(); setSelId(s => s)
+          if (j.status === 'done') toast(`AI mapped ${j.mapped} messages · ${j.orders} order${j.orders === 1 ? '' : 's'} · ${j.replies} suggested replies`, 'success')
+          else if (j.status === 'error') toast(`AI mapping stopped: ${j.error}`, 'error')
+        }
+      }).catch(() => {})
+    }, 2000)
+    return () => clearInterval(t)
+  }, [running, customer]) // eslint-disable-line react-hooks/exhaustive-deps
+  const startAutoMap = async () => {
+    if (!customer) return
+    try { const r = await api.post('/api/ai-mapping/auto-map', { customer }); setJob(r.job) }
+    catch (e) { toast(`Could not start: ${e.message}`, 'error') }
+  }
+  const cancelAutoMap = async () => { try { const r = await api.post('/api/ai-mapping/auto-map/cancel', { customer }); setJob(r.job) } catch { /* ignore */ } }
   useEffect(() => { const t = setTimeout(loadList, 250); return () => clearTimeout(t) }, [loadList])
   useEffect(() => { setPage(0) }, [tab, q, sort, customer, orderFilter])
   // keep a valid selection when the list changes (customer/order/tab switch)
@@ -155,6 +227,7 @@ export default function AiMapping() {
   const detailReqRef = useRef(0)
   useEffect(() => {
     if (!selId) { setDetail(null); setDetailLoading(false); return }
+    setWriteOwn(false); setOwnReply('')
     const rid = ++detailReqRef.current
     setDetailLoading(true)
     api.get(`/api/ai-mapping/message/${selId}`).then(d => {
@@ -174,7 +247,7 @@ export default function AiMapping() {
       })
     }).catch(() => { if (rid === detailReqRef.current) toast('Could not load message', 'error') })
       .finally(() => { if (rid === detailReqRef.current) setDetailLoading(false) })
-  }, [selId, toast])
+  }, [selId, toast, job?.status])
   // if the selected customer has exactly ONE order, auto-fill Order No (unless already set)
   useEffect(() => {
     if (orders.length === 1) setForm(f => (f.order_no ? f : { ...f, order_no: orders[0].order_number }))
@@ -198,6 +271,19 @@ export default function AiMapping() {
       loadStats()
       if (mode === 'approve') goNext()
     } catch (e) { toast(`Save failed: ${e.message}`, 'error') } finally { setBusy(false) }
+  }
+  const chooseBest = async (choice) => {
+    const pair = detail?.reply_pair
+    if (!pair?.holder_id) return
+    const current = pair.best_reply?.choice
+    const next = current === choice && choice !== 'own' ? null : choice
+    try {
+      const r = await api.post(`/api/ai-mapping/message/${pair.holder_id}/best-reply`, { choice: next, text: next === 'own' ? ownReply : undefined })
+      setDetail(d => d ? { ...d, reply_pair: { ...d.reply_pair, best_reply: r.best_reply || null } } : d)
+      setList(ls => ls.map(x => x.message_id === pair.holder_id ? { ...x, best_choice: r.best_reply?.choice || null } : x))
+      setWriteOwn(false)
+      toast(next === 'ai' ? 'Saved: the AI reply is the better one' : next === 'agent' ? 'Saved: the agent reply was fine' : next === 'own' ? 'Saved: your reply is the right one' : 'Choice cleared', 'success')
+    } catch (e) { toast(e.message, 'error') }
   }
   const aiGenerate = async () => {
     if (!selId) return
@@ -254,6 +340,11 @@ export default function AiMapping() {
           <Stat label="Reviewed Today" value={stats?.reviewed_today ?? 0} />
           <Stat label="Accuracy" value={stats?.accuracy != null ? stats.accuracy + '%' : '—'} accent="text-emerald-600" />
         </div>
+        {dsStats && !dsStats.disabled && (
+          <div className="shrink-0 border-b border-slate-200 bg-emerald-50/60 px-4 py-1.5 text-[11px] text-emerald-800">
+            🗄️ <b>Training Bot Dataset</b>: {dsStats.chats} chats saved ({dsStats.final} final) · {Number(dsStats.messages || 0).toLocaleString()} messages
+          </div>
+        )}
 
         <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: '340px 1fr' }}>
           {/* navigator */}
@@ -275,13 +366,65 @@ export default function AiMapping() {
                 {customers.map(c => <option key={c.customer_id} value={c.customer_id}>{c.name} ({c.msg_count})</option>)}
               </select>
               {/* Order filter — appears when a customer with orders is selected */}
-              {customer && orders.length > 0 && (
+              {customer && (orders.length > 0 || chatOrders.length > 0) && (
                 <select value={orderFilter} onChange={e => setOrderFilter(e.target.value)} className={inputCls + ' mt-2'}>
-                  <option value="">📦 All orders ({orders.length})</option>
-                  {orders.map(o => <option key={o.order_id} value={o.order_number}>Order {o.order_number}{o.total_amount ? ` · ${o.total_amount}` : ''}</option>)}
+                  <option value="">📦 All orders ({chatOrders.length || orders.length})</option>
+                  {chatOrders.length > 0 && <optgroup label="In this chat (AI)">
+                    {chatOrders.map(o => <option key={'c' + o.seq} value={`Order ${o.seq}`}>Order {o.seq}{o.title ? ` — ${o.title}` : ''}{o.status ? ` · ${o.status}` : ''} ({o.message_count})</option>)}
+                  </optgroup>}
+                  {orders.length > 0 && <optgroup label="Printshop orders">
+                    {orders.map(o => <option key={o.order_id} value={o.order_number}>Order {o.order_number}{o.total_amount ? ` · ${o.total_amount}` : ''}</option>)}
+                  </optgroup>}
                 </select>
               )}
-              {customer && orders.length === 0 && <div className="mt-2 text-[11px] text-slate-400">No orders for this customer yet</div>}
+              {customer && (
+                <div className="mt-2 rounded-lg border border-violet-200 bg-violet-50/60 p-2.5">
+                  {running ? (
+                    <>
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-violet-800">
+                        <span className="flex items-center gap-1.5"><span className="h-3 w-3 animate-spin rounded-full border-2 border-violet-300 border-t-violet-600" />{job.status === 'queued' ? 'Waiting for another chat to finish…' : `AI is reading the chat… ${job.done}/${job.chunks || '?'}`}</span>
+                        <button onClick={cancelAutoMap} className="text-violet-500 hover:text-violet-800">Stop</button>
+                      </div>
+                      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-violet-100"><div className="h-full rounded-full bg-violet-600 transition-all" style={{ width: `${job.chunks ? Math.round((job.done / job.chunks) * 100) : 4}%` }} /></div>
+                      <div className="mt-1 text-[10px] text-violet-600">{job.mapped} messages mapped · {job.replies} replies suggested</div>
+                    </>
+                  ) : (
+                    <>
+                      <button onClick={startAutoMap} className="w-full rounded-md bg-violet-600 px-2 py-1.5 text-xs font-semibold text-white hover:bg-violet-700">🤖 Map this whole chat with AI</button>
+                      <div className="mt-1 text-[10px] leading-snug text-violet-700">Reads every message, numbers the orders (Order 1, 2…), fills the fields and suggests the reply we should have sent. Your reviewed messages are never overwritten.</div>
+                    </>
+                  )}
+                  {job?.status === 'done' && !running && <div className="mt-1 text-[10px] text-emerald-700">✓ Last run: {job.mapped} mapped · {job.orders} orders · {job.replies} replies{job.kept_human ? ` · ${job.kept_human} reviewed kept` : ''}</div>}
+                  {job?.status === 'error' && <div className="mt-1 text-[10px] text-rose-600">Stopped: {job.error}</div>}
+                  {job?.model && <div className="mt-0.5 text-[10px] text-slate-500">Last run model: {job.model}{job.fallback ? ` (${job.fallback} — used Groq)` : ''}</div>}
+                  {mcfg && (
+                    <div className="mt-2 border-t border-violet-200 pt-2">
+                      <label className="mb-0.5 block text-[10px] font-bold uppercase tracking-wide text-violet-700" htmlFor="aim-model">AI model for mapping</label>
+                      <div className="flex gap-1">
+                        <select id="aim-model" aria-label="AI model for mapping" value={mcfg.chosen || ''} disabled={running} onChange={(e) => chooseModel(e.target.value)}
+                          className="min-w-0 flex-1 rounded-md border border-violet-200 bg-white px-1.5 py-1 text-[11px] text-slate-700">
+                          <option value="">Default ({mcfg.default})</option>
+                          {[['openai', 'OpenAI'], ['groq', 'Groq (free)'], ['anthropic', 'Claude']].map(([prov, lbl]) => {
+                            const list = mcfg.models.filter((m) => m.provider === prov)
+                            return list.length ? <optgroup key={prov} label={lbl}>{list.map((m) => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}</optgroup> : null
+                          })}
+                        </select>
+                        <button type="button" onClick={testModel} disabled={mtest?.busy} title="Send a tiny test to this model" className="shrink-0 rounded-md border border-violet-200 bg-white px-2 text-[11px] font-semibold text-violet-700 hover:bg-violet-50 disabled:opacity-50">{mtest?.busy ? '…' : 'Check'}</button>
+                      </div>
+                      {mtest && !mtest.busy && mtest.model === mcfg.effective && (
+                        <div className={`mt-1 text-[10px] ${mtest.ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                          {mtest.ok ? `✓ ${mtest.model} works (${(mtest.ms / 1000).toFixed(1)} s)`
+                            : mtest.why === 'no_credits' ? `✗ ${mtest.model}: OpenAI has no credits — mapping will fall back to Groq until credits are added`
+                              : mtest.why === 'no_access' ? `✗ ${mtest.model}: this account cannot use this model`
+                                : mtest.why === 'rate_limited' ? `✗ ${mtest.model}: rate-limited right now, try again in a minute`
+                                  : `✗ ${mtest.model}: ${mtest.error || 'failed'}`}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {customer && orders.length === 0 && chatOrders.length === 0 && <div className="mt-2 text-[11px] text-slate-400">No orders for this customer yet</div>}
             </div>
             <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2 text-xs font-semibold text-slate-500">
               <span>{total.toLocaleString()} Messages</span>
@@ -310,8 +453,24 @@ export default function AiMapping() {
             </div>
           </aside>
 
-          {/* reviewing + form (collapsible sections) */}
+          {/* reviewing + form (collapsible sections) — or the whole chat as one editable table */}
+          {customer && view === 'table' ? (
+            <main className="flex min-h-0 flex-col overflow-hidden">
+              <div className="flex shrink-0 items-center gap-1 border-b border-slate-200 bg-slate-50 px-4 py-2">
+                <button onClick={() => switchView('one')} className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white">🔎 One message</button>
+                <button className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white">📋 Whole chat table</button>
+              </div>
+              <ChatDatasetTable key={customer + (job?.status === 'done' ? ':' + (job.finished_at || job.mapped) : '')} customer={customer} onOpenMessage={(id) => { switchView('one'); setSelId(id) }} onSaved={() => api.get('/api/ai-mapping/dataset/stats').then(setDsStats).catch(() => {})} />
+            </main>
+          ) : (
           <main className="nice-scroll min-h-0 overflow-y-auto p-5">
+            {customer && (
+              <div className="-mx-5 -mt-5 mb-4 flex items-center gap-1 border-b border-slate-200 bg-slate-50 px-4 py-2">
+                <button className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white">🔎 One message</button>
+                <button onClick={() => switchView('table')} className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white">📋 Whole chat table</button>
+                <span className="ml-2 text-[11px] text-slate-400">See the whole chat as a table, edit it and save it to the Training Bot Dataset.</span>
+              </div>
+            )}
             {!m ? <div className="grid h-full place-items-center text-slate-400">{detailLoading ? <span className="flex items-center gap-2"><span className="h-4 w-4 animate-spin rounded-full border-2 border-violet-300 border-t-violet-600" />Loading message…</span> : 'Select a message to review'}</div> : (
               <>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -335,13 +494,65 @@ export default function AiMapping() {
                     <div className="mt-3 rounded-lg bg-slate-50 p-3 text-base font-medium text-slate-800">{m.body}</div>
                     <div className="mt-3">
                       <label className="mb-1 block text-xs font-semibold text-slate-600">📦 Order No <span className="font-normal text-slate-400">— tag this message to an order</span></label>
-                      {orders.length > 0
+                      {orders.length > 0 || chatOrders.length > 0
                         ? <select value={form.order_no} onChange={e => set('order_no', e.target.value)} className={inputCls}>
                             <option value="">— No order —</option>
-                            {orders.map(o => <option key={o.order_id} value={o.order_number}>Order {o.order_number}{o.order_status ? ` · ${titleCase(o.order_status)}` : ''}{o.total_amount ? ` · ${o.total_amount}` : ''}</option>)}
+                            {chatOrders.length > 0 && <optgroup label="In this chat (AI)">{chatOrders.map(o => <option key={'c' + o.seq} value={`Order ${o.seq}`}>Order {o.seq}{o.title ? ` — ${o.title}` : ''}</option>)}</optgroup>}
+                            {form.order_no && !chatOrders.some(o => `Order ${o.seq}` === form.order_no) && !orders.some(o => o.order_number === form.order_no) && <option value={form.order_no}>{form.order_no}</option>}
+                            {orders.length > 0 && <optgroup label="Printshop orders">{orders.map(o => <option key={o.order_id} value={o.order_number}>Order {o.order_number}{o.order_status ? ` · ${titleCase(o.order_status)}` : ''}{o.total_amount ? ` · ${o.total_amount}` : ''}</option>)}</optgroup>}
                           </select>
                         : <input value={form.order_no} onChange={e => set('order_no', e.target.value)} className={inputCls} placeholder="Select a customer (left) to list orders, or type an order no…" />}
                     </div>
+                  </Section>
+
+                  <Section id="reply" title="💬 Reply Coach" hint="what we should have replied — for training, nothing is sent">
+                    {(() => {
+                      const pr = detail?.reply_pair
+                      if (!pr) return <div className="text-xs text-slate-400">This message is not part of a customer question and reply.</div>
+                      const best = pr.best_reply?.choice
+                      const pick = (c) => `rounded-lg px-3 py-1.5 text-xs font-semibold ${best === c ? 'bg-emerald-600 text-white' : 'border border-slate-200 text-slate-600 hover:bg-slate-50'}`
+                      return (
+                        <div className="space-y-3">
+                          <div className="rounded-lg bg-slate-50 p-3">
+                            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">Customer asked</div>
+                            {pr.customer.map(c => <div key={c.message_id} className={`text-sm ${c.message_id === m.message_id ? 'font-semibold text-slate-900' : 'text-slate-700'}`}>“{c.body}” <span className="text-[10px] font-normal text-slate-400">{fmt(c.ts)}</span></div>)}
+                          </div>
+                          <div className="grid gap-3 md:grid-cols-2">
+                            <div className={`rounded-lg border p-3 ${best === 'ai' ? 'border-emerald-400 bg-emerald-50/60' : 'border-violet-200 bg-violet-50/50'}`}>
+                              <div className="mb-1 flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-violet-700"><span>🤖 AI would reply</span>{pr.suggestion?.model && <span className="font-normal normal-case text-slate-400">{pr.suggestion.model}</span>}</div>
+                              {pr.suggestion
+                                ? <div className="whitespace-pre-wrap text-sm text-slate-800">{pr.suggestion.text}</div>
+                                : <div className="text-xs text-slate-400">No suggestion yet — use “🤖 Map this whole chat with AI” on the left.</div>}
+                            </div>
+                            <div className={`rounded-lg border p-3 ${best === 'agent' ? 'border-emerald-400 bg-emerald-50/60' : 'border-slate-200'}`}>
+                              <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-600">👤 Agent actually replied</div>
+                              {pr.replies.length
+                                ? pr.replies.map(r => <div key={r.message_id} className="mb-1 whitespace-pre-wrap text-sm text-slate-800">{r.body} <span className="text-[10px] text-slate-400">{r.agent ? `— ${r.agent} · ` : '— '}{fmt(r.ts)}</span></div>)
+                                : <div className="text-xs font-semibold text-rose-600">No reply was sent.</div>}
+                            </div>
+                          </div>
+                          {best === 'own' && pr.best_reply?.text && <div className="rounded-lg border border-emerald-400 bg-emerald-50/60 p-3 text-sm"><div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-emerald-700">✍️ Right reply (written by {pr.best_reply.by})</div><div className="whitespace-pre-wrap">{pr.best_reply.text}</div></div>}
+                          {pr.suggestion && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-semibold text-slate-500">Which reply is right?</span>
+                              <button onClick={() => chooseBest('ai')} className={pick('ai')}>🤖 AI reply is better</button>
+                              <button onClick={() => chooseBest('agent')} disabled={!pr.replies.length} className={pick('agent') + ' disabled:opacity-40'}>👤 Agent reply was fine</button>
+                              <button onClick={() => { setWriteOwn(w => !w); setOwnReply(pr.best_reply?.choice === 'own' ? pr.best_reply.text || '' : pr.suggestion?.text || '') }} className={pick('own')}>✍️ Write the right one</button>
+                              {pr.best_reply && <span className="text-[10px] text-slate-400">by {pr.best_reply.by} · {fmt(pr.best_reply.at)}</span>}
+                            </div>
+                          )}
+                          {writeOwn && (
+                            <div>
+                              <textarea value={ownReply} onChange={e => setOwnReply(e.target.value)} rows={3} maxLength={2000} className={inputCls} placeholder="The reply we should have sent…" />
+                              <div className="mt-1 flex justify-end gap-2">
+                                <button onClick={() => setWriteOwn(false)} className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+                                <button onClick={() => chooseBest('own')} disabled={!ownReply.trim()} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40">Save as the right reply</button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
                   </Section>
 
                   <Section id="airef" title="AI Prediction & Status" hint="reference">
@@ -436,6 +647,7 @@ export default function AiMapping() {
               </>
             )}
           </main>
+          )}
         </div>
       </div>
     </div>

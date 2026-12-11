@@ -7,12 +7,89 @@ import { api } from './api.js'
 
 const enc = encodeURIComponent
 
+// ── Payment methods — ONE list for the extended-view Quote and Invoice forms ──
+// Stored as lowercase codes (Printshop's invoice service keeps these). Older docs
+// hold mixed-case values ("Stripe", "Bank Transfer", "Cash App"); paymentMethodCode
+// maps them onto the right option so a saved doc shows the method it was saved with.
+export const PAYMENT_METHODS = [
+  ['stripe', 'Card / Online (Stripe)'],
+  ['zelle', 'Zelle'],
+  ['paypal', 'PayPal'],
+  ['cashapp', 'Cash App'],
+  ['bank_transfer', 'Bank Transfer'],
+  ['cash', 'Cash'],
+  ['other', 'Other'],
+]
+const PM_EXTRA_LABELS = { shopify: 'Shopify', deposit: 'Deposit', check: 'Check' }
+const PM_ALIASES = {
+  stripe: 'stripe', card: 'stripe', credit_card: 'stripe', card_online: 'stripe', online: 'stripe',
+  zelle: 'zelle', paypal: 'paypal',
+  cashapp: 'cashapp', cash_app: 'cashapp',
+  bank_transfer: 'bank_transfer', bank: 'bank_transfer', ach: 'bank_transfer', wire: 'bank_transfer',
+  cash: 'cash', other: 'other',
+  shopify: 'shopify', deposit: 'deposit', check: 'check', cheque: 'check',
+}
+/** Any stored payment-method spelling → its lowercase code (unknown values come back unchanged). */
+export function paymentMethodCode(v) {
+  const raw = String(v ?? '').trim()
+  if (!raw) return ''
+  const key = raw.toLowerCase().replace(/\(.*?\)/g, '').replace(/[\s/-]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '')
+  return PM_ALIASES[key] ?? raw
+}
+/** A code's display label; anything that is not a code is shown exactly as stored. */
+export function paymentMethodLabel(v) {
+  const raw = String(v ?? '').trim()
+  if (!raw) return ''
+  const hit = PAYMENT_METHODS.find(([code]) => code === raw)
+  return hit ? hit[1] : (PM_EXTRA_LABELS[raw] || raw)
+}
+/**
+ * Quotations only: PrintShop's own quotation screen stores and prints the method
+ * as a mixed-case label ("Bank Transfer", "Stripe", "Cash App"), so a quote is saved
+ * with that label. Invoices keep the lowercase codes.
+ */
+const PM_QUOTE_LABELS = { stripe: 'Stripe', zelle: 'Zelle', paypal: 'PayPal', cashapp: 'Cash App', bank_transfer: 'Bank Transfer', cash: 'Cash', other: 'Other' }
+export const paymentMethodForQuote = (v) => PM_QUOTE_LABELS[paymentMethodCode(v)] || v
+/** Is this value one of the shared list's codes? (else the select shows it as an extra option) */
+export const isPaymentMethodCode = (v) => PAYMENT_METHODS.some(([code]) => code === v)
+
+// ── PrintShop images ──
+// PrintShop image URLs are relative (/storage/...). When one cannot be loaded,
+// show a neutral placeholder instead of the browser's broken-image icon.
+export const PS_IMG_PLACEHOLDER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
+  + '<rect width="64" height="64" rx="8" fill="#f1f5f9"/>'
+  + '<path d="M14 46l12-13 9 9 6-6 9 10" fill="none" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
+  + '<circle cx="23" cy="22" r="4.5" fill="#94a3b8"/></svg>')
+/** onError for any <img> of a PrintShop image — swaps in the placeholder once. */
+// Keyed on the URL that failed, not a one-shot flag: a reused <img> whose src
+// later changes to another broken URL falls back again; the placeholder itself
+// failing never loops.
+export function psImgFallback(e) {
+  const el = e?.currentTarget
+  if (!el) return
+  const failed = el.getAttribute('src') || ''
+  if (!failed || failed === PS_IMG_PLACEHOLDER) return
+  el.dataset.psFallback = failed
+  el.removeAttribute('srcset')
+  el.src = PS_IMG_PLACEHOLDER
+}
+
 export const printshop = {
   /** Is the bridge configured at all? The panel disables Submit if not. */
   health: () => api.get('/api/printshop/health'),
 
   /** What this conversation is linked to, plus the values to open the form with. */
   lead: (conversationId) => api.get(`/api/printshop/lead/${enc(conversationId)}`),
+
+  /** Printshop shipments for this conversation's customer, newest first, with tracking links. */
+  shipments: (conversationId) => api.get(`/api/printshop/shipments/${enc(conversationId)}`).then((r) => r.data),
+
+  /** Ask the carrier for one shipment's latest status now (Printshop's own Shippo refresh). */
+  /** Carrier check of a ship-to address (Printshop's Shippo validation). Advisory, saves nothing. */
+  validateAddress: (address) => api.post('/api/printshop/address/validate', address).then((r) => r.data),
+
+  refreshShipment: (shipmentId) => api.post(`/api/printshop/shipments/${enc(shipmentId)}/track`, {}).then((r) => r.data),
 
   /**
    * The prefill again, this time counting what the panel is holding unsaved —
@@ -22,14 +99,53 @@ export const printshop = {
     api.post(`/api/printshop/lead/${enc(conversationId)}/prefill`, { overlay })
       .then((r) => r.prefill),
 
+  /**
+   * Printshop ki ghanti — wahi khabrein jo Printshop apne app me dikhata hai:
+   * payment aayi, parcel chala, pahunch gaya, label atka, naya claim.
+   *
+   * CRM ka apna koi nizam nahi; shakhs ki pehchan us ke email se hoti hai, is
+   * liye agent ko Printshop me alag se login nahi karna parta.
+   */
+  /** Is customer ki aayi hui raqmein — Receipt tab. Nayi pehle. */
+  // { payments, waiting, can_link } — waiting = bina customer wali payments, is chat ke saath tol kar.
+  receipts: (conversationId) => api.get(`/api/printshop/receipts/${enc(conversationId)}`)
+    .then((r) => ({ payments: r.data?.payments || [], waiting: r.data?.waiting || [], can_link: Boolean(r.data?.can_link) })),
+  linkPayment: (conversationId, paymentId) => api.post(`/api/printshop/receipts/${enc(conversationId)}/link`, { payment_id: paymentId }).then((r) => r.data),
+  unlinkPayment: (conversationId, paymentId) => api.post(`/api/printshop/receipts/${enc(conversationId)}/unlink`, { payment_id: paymentId }).then((r) => r.data),
+
+  notifications: {
+    list: (limit = 20) => api.get(`/api/printshop/notifications?limit=${limit}`),
+    read: (id) => api.post(`/api/printshop/notifications/${enc(id)}/read`, {}),
+    readAll: () => api.post('/api/printshop/notifications/read-all', {}),
+    // The Notifications page (pages/Notifications.jsx) — PrintShop's own feed, filters and read/unread.
+    feed: (params = {}) => {
+      const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString()
+      return api.get(`/api/printshop/notifications/feed${qs ? `?${qs}` : ''}`)
+    },
+    markRead: (ids) => api.post('/api/printshop/notifications/read', { ids }),
+    markUnread: (ids) => api.post('/api/printshop/notifications/unread', { ids }),
+    order: (orderId) => api.get(`/api/printshop/notifications/order/${enc(orderId)}`).then((r) => r.data),
+  },
+
   customers: {
     search: (q) => api.get(`/api/printshop/customers?search=${enc(q || '')}`).then((r) => r.data || []),
     get: (id) => api.get(`/api/printshop/customers/${enc(id)}`).then((r) => r.data),
     create: (conversationId, payload) =>
       api.post(`/api/printshop/customers/${enc(conversationId)}`, payload).then((r) => r.data),
+    /** Create a customer with no chat behind it — the sidebar Payment Link page.
+     *  Rejects (409) with `{ error, existing }` when the name is already on file. */
+    createStandalone: (payload) =>
+      api.post('/api/printshop/customers', payload).then((r) => r.data),
     /** A repeat buyer: point this chat at the customer already on file. */
     link: (conversationId, customerId) =>
       api.post(`/api/printshop/customers/${enc(conversationId)}/link`, { customer_id: customerId }).then((r) => r.data),
+    /** Give the customer the address Printshop requires before a document (customer_address_required).
+     *  { shipping, billing, billing_same_as_shipping } → { added, missing_after }; 422 carries Printshop's message. */
+    addAddresses: (customerId, payload) =>
+      api.post(`/api/printshop/customers/${enc(customerId)}/addresses`, payload).then((r) => r.data),
+    /** The address on the customer's latest invoice (else quotation), to prefill that dialog. */
+    addressHint: (customerId) =>
+      api.get(`/api/printshop/customers/${enc(customerId)}/address-hint`).then((r) => r.data || null),
   },
 
   quotations: {
@@ -49,6 +165,11 @@ export const printshop = {
     // The invoice's payment link — read the current one, or make/finalise it.
     paymentLink: (id) => api.get(`/api/printshop/invoices/${enc(id)}/payment-link`).then((r) => r.data),
     makePaymentLink: (id) => api.post(`/api/printshop/invoices/${enc(id)}/payment-link`, {}).then((r) => r.data),
+    // Existing received payments → this invoice (Printshop's Multiple Payments; the
+    // chosen ones together must equal the invoice total to the cent).
+    linkablePayments: (id) => api.get(`/api/printshop/invoices/${enc(id)}/linkable-payments`).then((r) => r.data),
+    linkPayments: (id, paymentIds) =>
+      api.post(`/api/printshop/invoices/${enc(id)}/payments`, { payment_ids: paymentIds }).then((r) => r.data),
   },
 
   /** Advance / direct payment links — the same as Printshop's Generate Payment
@@ -58,9 +179,22 @@ export const printshop = {
     listAdvance: (customerId) => api.get(`/api/printshop/payment-links/advance?customer_id=${enc(customerId)}`).then((r) => r.data || []),
   },
 
+  /** Shipping Planner: one row per sales order made from the CRM. `list` is every row
+   *  with its dynamic priority; `save` stores the mandatory popup's answer. */
+  planner: {
+    list: () => api.get('/api/printshop/planner'),
+    save: (orderId, body) => api.put(`/api/printshop/planner/${enc(orderId)}`, body).then((r) => r.data),
+  },
+
   orders: {
-    fromInvoice: (conversationId, invoiceId, orderType) =>
-      api.post(`/api/printshop/orders/${enc(conversationId)}/from-invoice/${enc(invoiceId)}`, { order_type: orderType }).then((r) => r.data),
+    fromInvoice: (conversationId, invoiceId, orderType, extra = {}) =>
+      api.post(`/api/printshop/orders/${enc(conversationId)}/from-invoice/${enc(invoiceId)}`, { order_type: orderType, ...extra }).then((r) => r.data),
+    // Payments with money left and no sales order yet (this customer's first), and Printshop's own pick.
+    openPayments: (customerId) =>
+      api.get(`/api/printshop/order-payments/open?customer_id=${enc(customerId || '')}`).then((r) => r.data || []),
+    recommendPayment: (params) =>
+      api.get(`/api/printshop/order-payments/recommend?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString()}`)
+        .then((r) => r.data?.recommended || null),
     create: (conversationId, payload) =>
       api.post(`/api/printshop/orders/${enc(conversationId)}`, payload).then((r) => r.data),
     get: (id) => api.get(`/api/printshop/orders/${enc(id)}`).then((r) => r.data),

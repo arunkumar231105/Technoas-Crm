@@ -1,0 +1,58 @@
+/* Design Studio ke calculator ka apna CSS, jaisa ka taisa. Wahan ke teen theme
+   variables CRM me maujood nahi, is liye wo yahin .gsc-page par rakh diye gaye hain —
+   aur --primary CRM ke brand rang se juda hai, taake laal skin me calculator bhi laal
+   ho jaye. */
+.gsc-page {
+  --border: #e2e8f0;
+  --text-secondary: #64748b;
+  --primary: rgb(var(--brand-600));
+}
+
+.gsc-page { padding: 24px; overflow-y: auto; height: 100%; }
+.gsc-header { margin-bottom: 24px; }
+.gsc-title { font-size: 22px; font-weight: 600; margin: 0; }
+.gsc-subtitle { font-size: 13px; color: var(--text-secondary); margin: 4px 0 0; }
+
+.gsc-layout { display: grid; grid-template-columns: 1fr 360px; gap: 24px; align-items: start; }
+@media (max-width: 900px) { .gsc-layout { grid-template-columns: 1fr; } }
+
+.gsc-entries { background: white; border-radius: 10px; padding: 20px; border: 1px solid var(--border); }
+.gsc-entries-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.gsc-entries-header h3 { margin: 0; font-size: 15px; }
+
+.gsc-btn { padding: 7px 14px; border-radius: 6px; font-size: 12px; font-weight: 500; border: none; cursor: pointer; }
+.gsc-btn-primary { background: var(--primary); color: white; }
+.gsc-btn-primary:hover { background: #1d4ed8; }
+
+.gsc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.gsc-table th { text-align: left; padding: 8px 6px; font-size: 11px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.gsc-table td { padding: 6px; border-bottom: 1px solid #f1f5f9; }
+.gsc-table input { width: 70px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 5px; font-size: 13px; }
+.gsc-table input:focus { outline: none; border-color: var(--primary); }
+.gsc-area { font-size: 11px; color: var(--text-secondary); }
+.gsc-btn-remove { background: none; border: none; color: #dc2626; font-size: 18px; cursor: pointer; padding: 0 6px; }
+
+.gsc-gap-settings { display: flex; gap: 16px; margin-top: 14px; padding-top: 14px; border-top: 1px solid #f1f5f9; }
+.gsc-gap-field { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.gsc-gap-field label { color: var(--text-secondary); font-weight: 500; }
+.gsc-gap-field input { width: 60px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; font-size: 13px; }
+
+.gsc-results { display: flex; flex-direction: column; gap: 16px; }
+.gsc-result-card { background: white; border-radius: 10px; padding: 20px; border: 1px solid var(--border); text-align: center; }
+.gsc-result-price { background: linear-gradient(135deg, #2563eb, #1d4ed8); color: white; border: none; }
+.gsc-result-price .gsc-result-label { color: rgba(255,255,255,0.8); }
+.gsc-result-price .gsc-result-value { font-size: 36px; font-weight: 700; display: block; margin: 4px 0; }
+.gsc-result-price .gsc-result-sub { font-size: 12px; color: rgba(255,255,255,0.7); }
+
+.gsc-result-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.gsc-result-item { background: white; border-radius: 8px; padding: 12px; border: 1px solid var(--border); text-align: center; }
+.gsc-result-item .gsc-result-label { display: block; font-size: 10px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.5px; }
+.gsc-result-item .gsc-result-value { display: block; font-size: 18px; font-weight: 600; margin-top: 4px; }
+
+.gsc-breakdown { background: white; border-radius: 10px; padding: 16px; border: 1px solid var(--border); }
+.gsc-breakdown h4 { margin: 0 0 10px; font-size: 13px; }
+.gsc-breakdown-row { display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px; border-bottom: 1px solid #f8fafc; }
+.gsc-breakdown-row span:first-child { color: var(--text-secondary); }
+.gsc-breakdown-row.gsc-total { border-top: 2px solid var(--border); border-bottom: none; font-weight: 600; font-size: 15px; padding-top: 10px; margin-top: 4px; }
+
+.gsc-empty { background: white; border-radius: 10px; padding: 40px; border: 1px solid var(--border); text-align: center; color: var(--text-secondary); }

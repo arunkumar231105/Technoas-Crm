@@ -16,10 +16,12 @@ export async function captureCanvas(selector, scale = 1.6) {
   // Wait only as long as the images inside actually need — the logo and the QR
   // codes — instead of a blind fixed delay, then one paint. That keeps the
   // capture both reliable and quick.
+  // Artwork thumbnails are resized on the server on first request and can take seconds; a 1.2 s wait sent
+  // documents with the first rows' artwork and empty boxes below (owner, 1 Dec 2026). Wait up to 15 s each.
   const imgs = [...node.querySelectorAll('img')]
   await Promise.all(imgs.map((im) => im.complete
     ? null
-    : new Promise((r) => { im.onload = im.onerror = r; setTimeout(r, 1200) })))
+    : new Promise((r) => { im.addEventListener('load', r, { once: true }); im.addEventListener('error', r, { once: true }); setTimeout(r, 15000) })))
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
   const { default: html2canvas } = await import('html2canvas')
   return html2canvas(node, {

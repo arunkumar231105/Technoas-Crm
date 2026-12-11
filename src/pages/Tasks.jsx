@@ -12,11 +12,23 @@
 //
 // Safha sirf CRM ka dhancha deta hai (sidebar aur topbar); andar ka sab kuch
 // TaskManager sambhalta hai.
+import { useCallback, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import SidebarCrm from '../components/SidebarCrm.jsx'
 import TopBarUser from '../components/TopBarUser.jsx'
 import TaskManager from '../components/tasks/TaskManager.jsx'
 
 export default function Tasks() {
+  // Vault se "Send to Task Management" is safhe par router ke state me files
+  // bhejta hai. Ek hi baar istemal karni hain, is liye lete hi URL ka state
+  // saaf kar dete hain — warna refresh ya back par wahi khana dobara khulta.
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [pendingArtworks] = useState(() => location.state?.vaultArtworks || null)
+  const clearPending = useCallback(() => {
+    if (location.state?.vaultArtworks) navigate('/tasks', { replace: true, state: null })
+  }, [location.state, navigate])
+
   return (
     <div className="crm-shell flex h-screen overflow-hidden bg-slate-50">
       <SidebarCrm active="tasks" />
@@ -30,7 +42,7 @@ export default function Tasks() {
         </div>
         {/* TaskManager apni scroll khud sambhalta hai, is liye yahan overflow-hidden. */}
         <div className="min-h-0 flex-1 overflow-hidden">
-          <TaskManager />
+          <TaskManager pendingArtworks={pendingArtworks} onPendingArtworksHandled={clearPending} />
         </div>
       </div>
     </div>

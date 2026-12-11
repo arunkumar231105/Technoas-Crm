@@ -4,6 +4,7 @@ import SidebarCrm from '../components/SidebarCrm.jsx'
 import TopBarUser from '../components/TopBarUser.jsx'
 import { useToast } from '../components/ToastContext.jsx'
 import { api } from '../lib/api.js'
+import TelnyxCard from '../components/TelnyxCard.jsx'
 
 // Load the Facebook JavaScript SDK once and init with the given App ID.
 const FB_SCOPE = 'pages_show_list,pages_messaging,pages_read_engagement,instagram_basic,instagram_manage_messages,business_management'
@@ -263,7 +264,12 @@ export default function Integrations() {
                 </div>
               </div>
             )}
-          </section>{/* ---- Other channels (placeholders) ---- */}
+          </section>
+
+          {/* ---- Telnyx (phone calls) ---- */}
+          <TelnyxCard />
+
+          {/* ---- Other channels (placeholders) ---- */}
           <section className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {[
               { name:'WhatsApp Business API',   blurb:'Direct Cloud API integration (no ManyChat)', bg:'bg-emerald-500' },

@@ -51,6 +51,78 @@ export async function listStyles({ search = '', limit = 50 } = {}) {
   return rows
 }
 
+// Spec sheet — wahi jo Products page par chhapta hai. getStyle() se alag maqsad:
+// wo quote banane ke liye SKU deta hai, ye aankh ke liye naap deta hai.
+//
+// Print area har size par aur har process (DTF/DTG) par alag hota hai, is liye size ke
+// andar ek chhota naqsha ban kar jata hai: { DTF: {w,h}, DTG: {w,h} }.
+export async function getStyleSheet(id) {
+  const { rows } = await dbQuery(`SELECT ${COLS} FROM ${STYLES_VIEW} WHERE id = $1 AND deleted_at IS NULL`, [id])
+  const style = rows[0]
+  if (!style) { const e = new Error('Style not found'); e.status = 404; throw e }
+
+  const p = blanktexPool()
+  if (!p) { const e = new Error('Catalog detail unavailable'); e.status = 503; throw e }
+
+  const [meta, colors, sizes, areas, images] = await Promise.all([
+    p.query(`SELECT garment_category, garment_type, gender, fit_type, sleeve_type, neck_type,
+                    fabric_composition, fabric_weight_gsm, fabric_weight_oz
+               FROM blanktex.styles WHERE style_id = $1`, [id]),
+    p.query(`SELECT internal_color_code, color_name, display_name, hex_color
+               FROM blanktex.style_colors
+              WHERE style_id = $1 AND active AND NOT discontinued
+              ORDER BY sort_order, display_name`, [id]),
+    p.query(`SELECT z.style_size_id, z.size_code, z.size_name,
+                    sp.body_length, sp.chest_width, sp.garment_weight_g, sp.measurement_unit
+               FROM blanktex.style_sizes z
+               LEFT JOIN blanktex.style_size_specs sp ON sp.style_size_id = z.style_size_id
+              WHERE z.style_id = $1 AND z.active AND NOT z.discontinued
+              ORDER BY z.display_order, z.size_name`, [id]),
+    p.query(`SELECT style_size_id, process_type, max_width_in, max_height_in, placement
+               FROM blanktex.style_print_areas WHERE style_id = $1`, [id]),
+    p.query(`SELECT image_url, alt_text, is_primary FROM blanktex.style_images
+              WHERE style_id = $1 ORDER BY is_primary DESC, sort_order`, [id]),
+  ])
+
+  const bySize = new Map()
+  const processes = new Set()
+  for (const a of areas.rows) {
+    if (!a.process_type) continue
+    processes.add(a.process_type)
+    if (!bySize.has(a.style_size_id)) bySize.set(a.style_size_id, {})
+    bySize.get(a.style_size_id)[a.process_type] = {
+      w: a.max_width_in == null ? null : Number(a.max_width_in),
+      h: a.max_height_in == null ? null : Number(a.max_height_in),
+      placement: a.placement || null,
+    }
+  }
+
+  const cm = (v) => (v == null ? null : Number(v))
+  const toIn = (v) => (v == null ? null : Math.round((Number(v) / 2.54) * 10) / 10)
+
+  return {
+    ...style,
+    ...(meta.rows[0] || {}),
+    colors: colors.rows.map((c) => ({
+      code: c.internal_color_code || null,
+      name: c.display_name || c.color_name,
+      hex: c.hex_color || null,
+    })),
+    sizes: sizes.rows.map((s) => ({
+      code: s.size_code,
+      name: s.size_name || s.size_code,
+      length_cm: cm(s.body_length),
+      length_in: toIn(s.body_length),
+      chest_cm: cm(s.chest_width),          // catalog me abhi khali hai
+      weight_g: s.garment_weight_g == null ? null : Number(s.garment_weight_g),
+      print: bySize.get(s.style_size_id) || {},
+    })),
+    // DTF pehle — Decoinks ka apna kaam wahi hai.
+    processes: [...processes].sort((a, b) => (a === 'DTF' ? -1 : b === 'DTF' ? 1 : a.localeCompare(b))),
+    images: images.rows.map((i) => ({ url: i.image_url, alt: i.alt_text, primary: i.is_primary })),
+  }
+}
+
 export async function getStyle(id) {
   const { rows } = await dbQuery(`SELECT ${COLS} FROM ${STYLES_VIEW} WHERE id = $1 AND deleted_at IS NULL`, [id])
   const style = rows[0]

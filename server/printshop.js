@@ -36,7 +36,8 @@ async function printshop(path, { method = 'GET', body } = {}) {
     // Printshop answers a rejected payload with the field and the reason. Keep
     // both: "Validation failed" alone leaves the agent hunting the form.
     const detail = Array.isArray(parsed?.details)
-      ? parsed.details.map((d) => `${d.field}: ${d.message}`).join(' · ')
+      ? parsed.details.filter((d) => d?.message && !String(parsed?.message || '').includes(d.message))
+          .map((d) => (d.field ? `${d.field}: ${d.message}` : d.message)).join(' · ')
       : ''
     const base = parsed?.error || parsed?.message || `Printshop said ${res.status}`
     const e = new Error(detail ? `${base} — ${detail}` : base)
@@ -121,6 +122,20 @@ async function writeLink(conversationId, patch) {
 // Only values. The form itself is Printshop's, ported unchanged, so it builds the
 // items payload exactly as the Printshop screen does — this just fills the boxes.
 const str = (v) => (v == null || v === '') ? '' : String(v)
+
+// The carrier's own public tracking page for a number. USPS is checked before UPS
+// because "usps" contains "ups".
+function trackingUrl(carrier, number) {
+  const num = String(number || '').trim()
+  if (!num) return null
+  const n = encodeURIComponent(num)
+  const c = String(carrier || '').toLowerCase()
+  if (c.includes('usps')) return `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`
+  if (c.includes('ups')) return `https://www.ups.com/track?tracknum=${n}`
+  if (c.includes('fedex')) return `https://www.fedex.com/fedextrack/?trknbr=${n}`
+  if (c.includes('dhl')) return `https://www.dhl.com/us-en/home/tracking/tracking-express.html?tracking-id=${n}`
+  return `https://parcelsapp.com/en/tracking/${n}`
+}
 const asText = (a) => {
   if (!a) return ''
   if (typeof a === 'string') return a
@@ -253,6 +268,33 @@ export function printshopRoutes({ authRequired }) {
    * exactly as picking a customer does in Printshop), and the CRM's own captured
    * values as the fallback for a lead that is not a customer yet.
    */
+  /* Chat ke upar wali patti: kaam kis cheez par ruka hai.
+     Sirf teen baatein, aur teenon maqami — poora lead bundle aur Printshop ki
+     bairuni call is ke liye bohat mehngi hai, aur ye har chat khulne par chalti
+     hai. */
+  router.get('/blockers/:cid', wrap(async (req, res) => {
+    const [link, bundle] = await Promise.all([
+      readLink(req.params.cid).catch(() => ({})),
+      getLeadBundle(req.params.cid).catch(() => null),
+    ])
+    // Panel wali tarteeb — hisse isi tarah mila kar parhe jate hain.
+    const v = {
+      ...(bundle?.lead || {}), ...(bundle?.customer || {}), ...(bundle?.product || {}),
+      ...(bundle?.shipping || {}), ...(bundle?.quote || {}), ...(bundle?.invoice || {}),
+      ...(bundle?.payment || {}), ...(bundle?.order || {}),
+    }
+    const has = (x) => x != null && String(x).trim() !== ''
+    const ship = v.shipping_address || {}
+    const zip = typeof ship === 'object' ? ship.zip : v.zip_code
+    const missing = []
+    if (!has(zip)) missing.push({ key: 'zip', label: 'Shipping ZIP', tab: 'lead', level: 'warn' })
+    if (!has(v.required_delivery_date) && !has(v.event_date)) {
+      missing.push({ key: 'date', label: 'Delivery date', tab: 'lead', level: 'warn' })
+    }
+    if (!link?.quotation_id) missing.push({ key: 'quote', label: 'Quote', tab: 'quote', level: 'block' })
+    res.json({ missing })
+  }))
+
   router.get('/lead/:cid', wrap(async (req, res) => {
     // readLink and the panel bundle don't depend on each other — run them together.
     const [link, bundle] = await Promise.all([
@@ -328,9 +370,13 @@ export function printshopRoutes({ authRequired }) {
         agent_email: req.user?.email || '',
       },
     })
+    // Printshop quotation ke saath customer khud bana leta hai jab wo pehle se na ho.
+    // Us ka id yahin yaad rakho, warna ye chat kisi customer se judi hi nahi rahegi aur
+    // agli quotation par wahi customer dobara ban jayega.
     await writeLink(req.params.cid, {
       printshop_quotation_id: quote.id,
       printshop_quote_number: quote.quote_number,
+      ...(quote.customer_id && !link.customer_id ? { printshop_customer_id: quote.customer_id } : {}),
     })
     res.status(201).json({ data: quote })
   }))
@@ -435,10 +481,25 @@ export function printshopRoutes({ authRequired }) {
   router.post('/orders/:cid/from-invoice/:invoiceId', wrap(async (req, res) => {
     const order = await printshop(`/api/crm/orders/from-invoice/${encodeURIComponent(req.params.invoiceId)}`, {
       method: 'POST',
-      body: { agent_email: req.user?.email || '', order_type: req.body?.order_type },
+      body: {
+        agent_email: req.user?.email || '', order_type: req.body?.order_type,
+        payment_ids: Array.isArray(req.body?.payment_ids) ? req.body.payment_ids : undefined,
+        payment_after_so: req.body?.payment_after_so === true ? true : undefined,
+      },
     })
     await writeLink(req.params.cid, { printshop_order_id: order.id, printshop_order_number: order.order_number })
     res.status(201).json({ data: order })
+  }))
+
+  /** Payments still waiting for a sales order (this customer's first), and the one this order most likely is. */
+  router.get('/order-payments/open', wrap(async (req, res) => {
+    const q = new URLSearchParams({ customer_id: String(req.query.customer_id || '') })
+    res.json({ data: await printshop(`/api/crm/payments/open?${q}`) })
+  }))
+  router.get('/order-payments/recommend', wrap(async (req, res) => {
+    const q = new URLSearchParams()
+    for (const k of ['customer_id', 'customer_name', 'amount', 'date']) if (req.query[k]) q.set(k, String(req.query[k]))
+    res.json({ data: await printshop(`/api/crm/payments/recommend?${q}`) })
   }))
 
   /** A sales order started directly. */
@@ -477,6 +538,52 @@ export function printshopRoutes({ authRequired }) {
     res.json({ data: await printshop(`/api/crm/orders/${encodeURIComponent(req.params.id)}/artworks/${encodeURIComponent(req.params.artworkId)}`, {
       method: 'DELETE',
     }) })
+  }))
+
+  /* ── Shipments ─────────────────────────────────────────────────────────────
+   * Every shipment Printshop has for this conversation's customer, newest first
+   * — tracking number, carrier, status, ETA, last scan — so the agent can hand the
+   * customer their tracking without opening Printshop. Read straight from the
+   * shared database, like the order and invoice lists above.
+   *
+   * A shipment reaches the customer through its order (179 of 188 do) or through
+   * shipment_orders. A chat not yet tied to a Printshop customer falls back to the
+   * name printed on the shipment, and says so, so the agent can check it first. */
+  router.get('/shipments/:cid', wrap(async (req, res) => {
+    const link = await readLink(req.params.cid)
+    const cols = `s.id, s.shipment_number, s.status, s.carrier, s.service_type, s.tracking_number,
+      s.tracking_status, s.substatus, s.status_details, s.ship_date, s.estimated_delivery,
+      s.delivered_date, s.last_scan_city, s.last_scan_state, s.tracking_synced_at, s.label_url,
+      s.recipient_name, s.customer_name, s.ship_to_city, s.ship_to_state, s.ship_to_postal_code,
+      s.is_return, s.created_at,
+      COALESCE(o.order_number, (SELECT o2.order_number FROM public.shipment_orders so
+                                  JOIN public.orders o2 ON o2.id = so.order_id
+                                 WHERE so.shipment_id = s.id ORDER BY so.is_primary DESC NULLS LAST LIMIT 1)) AS order_number`
+    const order = 'ORDER BY COALESCE(s.ship_date::timestamptz, s.created_at) DESC, s.created_at DESC LIMIT 25'
+    let rows = [], matchedBy = null
+    if (link.customer_id) {
+      rows = (await dbQuery(
+        `SELECT ${cols} FROM public.shipments s LEFT JOIN public.orders o ON o.id = s.order_id
+          WHERE s.deleted_at IS NULL
+            AND (o.customer_id = $1
+                 OR EXISTS (SELECT 1 FROM public.shipment_orders so JOIN public.orders o2 ON o2.id = so.order_id
+                             WHERE so.shipment_id = s.id AND o2.customer_id = $1))
+          ${order}`, [link.customer_id])).rows
+      matchedBy = 'customer'
+    }
+    const name = String(findById('conversations', req.params.cid)?.name || '').trim()
+    if (!rows.length && name.length > 3) {
+      rows = (await dbQuery(
+        `SELECT ${cols} FROM public.shipments s LEFT JOIN public.orders o ON o.id = s.order_id
+          WHERE s.deleted_at IS NULL AND lower(trim(s.customer_name)) = lower($1)
+          ${order}`, [name])).rows
+      matchedBy = rows.length ? 'name' : matchedBy
+    }
+    res.json({ data: {
+      customer_id: link.customer_id,
+      matched_by: matchedBy,
+      shipments: rows.map((s) => ({ ...s, tracking_url: trackingUrl(s.carrier, s.tracking_number) })),
+    } })
   }))
 
   // Per-line image upload for the order form — stores the picture in Printshop

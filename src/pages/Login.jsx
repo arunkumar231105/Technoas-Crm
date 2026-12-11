@@ -6,12 +6,17 @@ export default function Login() {
   const navigate = useNavigate()
   const location = useLocation()
   const dest = location.state?.from?.pathname || '/dashboard'
-  const [email, setEmail] = useState(location.state?.email || 'info@technocas.com')
+  // Pehle yahan admin ka email bhara hua aata tha, to koi bhi is safhe par
+  // aa kar un ka naam dekhta aur unhi ke tor par login karne lagta. Khali
+  // chhorna hi theek hai — har shakhs apna likhe.
+  const [email, setEmail] = useState(location.state?.email || '')
   const [pw, setPw] = useState('')
   const [showPw, setShowPw] = useState(false)
   const [remember, setRemember] = useState(true)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  // SSO kyun nahi chala — sirf khabar ke liye, rokta kuch nahi.
+  const [ssoNote, setSsoNote] = useState('')
 
   useEffect(() => {
     if (isAuthed()) {
@@ -21,7 +26,19 @@ export default function Login() {
     let active = true
     signInWithSso()
       .then(() => { if (active) navigate(dest, { replace: true }) })
-      .catch(() => {})
+      .catch((ex) => {
+        if (!active) return
+        const msg = String(ex?.message || '')
+        // 401 "Missing SSO identity" ka matlab sirf itna hai ke ye safha
+        // Authentik ke peeche se nahi khula (jaise seedha port par) — wahan
+        // kuch kehna be-maani hai.
+        if (ex?.status === 401 && /SSO identity/i.test(msg)) return
+        if (/shared account/i.test(msg)) {
+          setSsoNote('You are signed in to Authentik with a shared account, so it cannot tell who you are. Sign in below with your own CRM account — or sign out of Authentik and back in with your own login, and this page will let you straight through.')
+        } else if (msg) {
+          setSsoNote(`Single sign-on did not work: ${msg}`)
+        }
+      })
     return () => { active = false }
   }, [navigate, dest])
 
@@ -84,6 +101,9 @@ export default function Login() {
           <p className="mt-2 text-slate-500">Sign in to your Decoinks CRM account to continue.</p>
 
           <form onSubmit={submit} className="mt-6 space-y-5" noValidate>
+            {ssoNote && (
+              <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">{ssoNote}</div>
+            )}
             {err && (
               <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
@@ -99,7 +119,7 @@ export default function Login() {
                 </span>
                 <input id="email" type="email" required autoComplete="off"
                   value={email} onChange={(e) => setEmail(e.target.value)}
-                  placeholder="info@technocas.com"
+                  placeholder="you@technocas.com"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-10 pr-3 text-sm outline-none ring-0 transition focus:border-brand-500 focus:bg-white focus:ring-2 focus:ring-brand-500/20" />
               </div>
             </div>

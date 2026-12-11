@@ -4,8 +4,16 @@ import { Link } from 'react-router-dom'
 import { api, getToken } from '../lib/api.js'
 import { can, currentUser } from '../lib/auth.js'
 import { buildDocHtml } from '../lib/quoteDoc.js'
+import { useUiV2 } from '../lib/uiPref.js'
+import { useXv } from '../lib/xv.js'
+import OrderSummaryDoc, { customerTextFor } from './xv/OrderSummaryDoc.jsx'
+import { stripExcluded, splitForSend } from './xv/osMarkdown.js'
+import XvOverview, { ovSectionOf } from './xv/XvOverview.jsx'   // xv Pre-Order → Overview (pseudo-tab 'xvoverview')
 import { useToast } from './ToastContext.jsx'
 import { usePrintshopLead, PrintshopCustomerTab, PrintshopQuoteTab, PrintshopInvoiceTab, PrintshopPaymentTab, PrintshopSalesOrderTab } from './printshop/PrintshopFlow.jsx'
+import PrintshopPaymentLinkTab from './printshop/PrintshopPaymentLinkTab.jsx'
+import { PrintshopShipmentTab } from './printshop/PrintshopShipmentTab.jsx'
+import { MockupStudio } from './designstudio/MockupStudio.jsx'
 
 // Field audit tag — kis user ne KAB validate/update kiya.
 const fmtAudit = (at) => { try { return new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) } catch { return '' } }
@@ -252,6 +260,17 @@ const hasVal = (v) =>
   !(typeof v === 'object' && !Array.isArray(v) && !Object.values(v).some((x) => x))
 
 // Band colors for qualification bar
+// Tab kis marhale ke hain. Jo tab kisi guchhe me na likha ho wo pehle guchhe me
+// chala jata hai, is liye aage naya tab banne par bhi kahin gum nahi hota.
+const TAB_GROUPS = [
+  ['lead', 'Lead', ['pending', 'lead', 'customer', 'orderhistory', 'mockups']],
+  ['sell', 'Sell', ['quote', 'invoice', 'paylink', 'payment']],
+  ['fulfil', 'Fulfil', ['order', 'shipment', 'shipping']],
+]
+
+// OpenAI wagera ka billing/credit paigham — panel me dikhane ka faida nahi.
+const AI_BILLING_NOISE = /no credits remaining|insufficient[_ ]quota|billing|platform\.openai\.com|exceeded your current quota/i
+
 const SCORE_COLOR = (s) => s >= 70 ? 'bg-emerald-500' : s >= 40 ? 'bg-amber-500' : 'bg-rose-500'
 const TEMP_CHIP = { Hot: 'bg-rose-50 text-rose-700 ring-rose-200', Warm: 'bg-amber-50 text-amber-700 ring-amber-200', Cold: 'bg-sky-50 text-sky-700 ring-sky-200' }
 
@@ -1149,6 +1168,20 @@ const fmtBytes = (n) => !n ? '—' : n >= 1048576 ? `${(n / 1048576).toFixed(1)}
 
 // One artwork row: its thumbnail, the THUMB file name, the source file it came from,
 // and the original's pixel size / weight. Drag the row onto the Sales Order — or click it.
+// Design Studio ki har cheez ka apna marhala hai. Rang isliye ke panel me ab
+// artwork, mockup aur gang sheet saath baithte hain — bina nishaan ke sab ek
+// jaise dikhte.
+const STAGE_TAG = {
+  SRC:  ['SRC',  'bg-sky-500'],
+  REF:  ['REF',  'bg-sky-400'],
+  WRK:  ['WRK',  'bg-amber-500'],
+  MU:   ['MOCKUP', 'bg-teal-500'],
+  GS:   ['GANGSHEET', 'bg-pink-500'],
+  FNL:  ['FINAL', 'bg-violet-500'],
+  FNLA: ['APPROVED', 'bg-emerald-500'],
+  OUT:  ['SENT', 'bg-slate-400'],
+}
+
 function ArtRow({ a, thumbUrl, onDragStart, onPick }) {
   const label = (a.thumb_name || a.artwork_no).replace(/\.[^.]+$/, '')
   // The row IS the generated JPEG thumbnail, so it shows the thumbnail's own pixels and
@@ -1163,7 +1196,13 @@ function ArtRow({ a, thumbUrl, onDragStart, onPick }) {
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span className="truncate text-[11px] font-bold text-slate-700">{label}</span>
-          {a.final && <span className="shrink-0 rounded bg-emerald-500 px-1 text-[8px] font-bold leading-4 text-white">FINAL</span>}
+          {a.final
+            ? <span className="shrink-0 rounded bg-emerald-500 px-1 text-[8px] font-bold leading-4 text-white">FINAL</span>
+            : STAGE_TAG[a.stage] && (
+                <span className={`shrink-0 rounded px-1 text-[8px] font-bold leading-4 text-white ${STAGE_TAG[a.stage][1]}`}>
+                  {STAGE_TAG[a.stage][0]}
+                </span>
+              )}
         </div>
         <div className="truncate text-[9px] text-slate-400">from {a.name}</div>
       </div>
@@ -1184,6 +1223,7 @@ const readArtPos = () => { try { return JSON.parse(localStorage.getItem(ART_POS_
 function ArtworkPanel({ cid, name, onClose, onPick, onDragArt }) {
   const [state, setState] = useState({ loading: true, folder: null, artworks: [], reason: '' })
   const [pos, setPos] = useState(() => readArtPos() || { x: 16, y: 96 })
+  const [artFilter, setArtFilter] = useState('')
   const dragRef = useRef(null)
 
   useEffect(() => {
@@ -1228,30 +1268,48 @@ function ArtworkPanel({ cid, name, onClose, onPick, onDragArt }) {
     setTimeout(() => onDragArt?.(), 0)   // drag shuru hone ke baad Sales Order tab par le jao (panel khula rehta hai)
   }
 
-  const finals = state.artworks.filter((a) => a.final)
-  const others = state.artworks.filter((a) => !a.final)
+  // Ab panel me teen folder ki cheezein saath hain, isliye chhanne ka rasta
+  // chahiye — magar chip tabhi dikhe jab us qism ki koi file waqai mojood ho.
+  const counts = state.artworks.reduce((m, a) => { const k = a.stage || '?'; m[k] = (m[k] || 0) + 1; return m }, {})
+  const chips = [['', 'All']].concat(
+    [['WRK', 'Artwork'], ['MU', 'Mockup'], ['GS', 'Gangsheet'], ['SRC', 'Source']]
+      .filter(([k]) => counts[k]))
+  const shown = artFilter ? state.artworks.filter((a) => a.stage === artFilter) : state.artworks
+  const finals = shown.filter((a) => a.final)
+  const others = shown.filter((a) => !a.final)
   const list = (rows) => rows.map((a) => (
     <ArtRow key={a.name} a={a} thumbUrl={thumbUrl} onDragStart={onDragStart} onPick={(x) => onPick?.(payload(x))} />
   ))
 
   return createPortal(
     <div style={{ left: pos.x, top: pos.y, width: 460, maxHeight: '78vh' }}
-      className="fixed z-[70] flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-2xl">
+      className="art-float fixed z-[70] flex flex-col overflow-hidden rounded-xl border border-slate-300 bg-white shadow-2xl">
       <div onMouseDown={startMove} className="flex cursor-move select-none items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-gradient-to-br from-fuchsia-500 to-pink-600 text-[11px] text-white">🎨</span>
           <div className="min-w-0">
-            <h3 className="truncate text-[12px] font-bold leading-4">Final Artworks</h3>
+            <h3 className="truncate text-[12px] font-bold leading-4">Artworks &amp; Mockups</h3>
             <div className="truncate text-[9px] text-slate-500">{name || 'Customer'}{state.folder ? ` · ${state.folder}` : ''}</div>
           </div>
         </div>
-        <button onClick={onClose} className="grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-slate-200" aria-label="Close">
+        <button onClick={onClose} className="grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-slate-200 max-lg:h-9 max-lg:w-9" aria-label="Close">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
         </button>
       </div>
       <div className="border-b border-slate-100 bg-fuchsia-50/60 px-3 py-1.5 text-[10px] text-fuchsia-700">
         Drag a row onto the <strong>Sales Order</strong> to add a DTF line — or click it. Move this window by its title bar.
       </div>
+      {chips.length > 1 && (
+        <div className="flex flex-wrap gap-1 border-b border-slate-100 px-2 py-1.5">
+          {chips.map(([k, label]) => (
+            <button key={k || 'all'} onClick={() => setArtFilter(k)}
+              className={`rounded-full px-2 py-0.5 text-[9px] font-semibold transition ${
+                artFilter === k ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
+              {label}{k ? ` ${counts[k]}` : ` ${state.artworks.length}`}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="nice-scroll min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
         {state.loading && <div className="py-8 text-center text-[12px] text-slate-400">Loading artworks…</div>}
         {!state.loading && !state.artworks.length && (
@@ -1281,8 +1339,26 @@ function computeMissing(vals, hasQuote) {
   return items
 }
 
-export default function LeadPanel({ conv, onClose }) {
+// embedded = Extended view ki khidki ke andar: apna unwan, Close aur tab-bar nahi (bahar wala chalata hai).
+const XV_DOC_TABS = new Set(['xvoverview', 'orderhistory', 'quote', 'invoice', 'order', 'payment', 'paylink', 'shipment', 'shipping'])
+
+// onTabChange(leadTab) — sirf embedded me, aur sirf jab panel KHUD kisi andar ke button se tab badle
+// (Order Summary → Create Invoice / Payment Link, "Go to customer" wagaira), taake bahar wali xv tab
+// patti bhi saath chale. jumpTo se aaya badlav (bahar se manga hua) isay NAHI bulata — warna chakkar.
+export default function LeadPanel({ conv, onClose, jumpTo, embedded = false, onTabChange }) {
+  // Naya look on hai ya nahi — audit wali har dikhne wali tabdeeli isi ke peeche hai,
+  // taake switch off karte hi panel bilkul purani shakl me wapas aa jaye.
+  const v2 = useUiV2()
+  const xv = useXv()   // extended view: Order Summary owner ke mockup wali document shakl me
+  const [osClassic, setOsClassic] = useState(false)   // xv me purani 3-step screen kholna (Edit details)
   const [tab, setTab] = useState('pending')
+  // Andar ke actions ke liye: tab badlo aur (embedded ho to) bahar batao. setTab khud jumpTo/reset ke liye.
+  const onTabChangeRef = useRef(onTabChange)
+  onTabChangeRef.current = onTabChange
+  const goTab = (t) => {
+    setTab(t)
+    if (embedded && t) onTabChangeRef.current?.(t)
+  }
   const [vals, setVals] = useState({})
   const [filled, setFilled] = useState({})   // AI-filled, unvalidated
   const [fs, setFs] = useState({})            // per-field: idle|saving|ok|err
@@ -1295,13 +1371,37 @@ export default function LeadPanel({ conv, onClose }) {
   // separate floating panel, so it stays open — add several in a row.
   const addArtworkToOrder = (art) => {
     setArtSeed((p) => ({ arts: [art], nonce: (p?.nonce || 0) + 1 }))
-    setTab('order')
+    goTab('order')
   }
   const [extracting, setExtracting] = useState(false)
   const [savingAll, setSavingAll] = useState(false)
   const [err, setErr] = useState('')
   const [completed, setCompleted] = useState(false)
-  const [genBusy, setGenBusy] = useState('')    // kaunsa document generate ho raha hai
+  const [genBusy, setGenBusy] = useState('')
+  // Kaunse tab chhupe hue hain — Settings se. Ek baar le kar rakh lete hain.
+  const [hiddenTabs, setHiddenTabs] = useState([])
+  // Composer ke upar wali patti ne kisi khaane par bheja hai to wahin kholo.
+  // Chhupaya hua tab na kholo — Settings me chhupane ka matlab hi yahi hai.
+  useEffect(() => {
+    // Extended view ki khidki ki apni tab list hai — wahan se manga gaya tab hamesha khule. Settings ka
+    // "chhupana" purani Lead Details qatar ke liye hai (25 Nov 2026: Order Summary 14 Oct se chhupa tha,
+    // to khidki me Order Summary dabane par Overview hi dikhta reh jata tha).
+    if (!jumpTo?.tab || (!embedded && hiddenTabs.includes(jumpTo.tab))) return
+    if (jumpTo.tab === 'xvoverview' && !xv) return   // Overview sirf extended view ka pseudo-tab hai
+    setTab(jumpTo.tab)
+  }, [jumpTo?.seq])
+  // Guchhe wali tarteeb on hai ya purani lambi qatar — Settings se.
+  // Server se jawab aane tak bhi guchhe — warna panel khulte hi ek pal ke liye
+  // barah tab ki qatar jhalakti hai aur phir sikurti hai.
+  const [grouped, setGrouped] = useState(true)
+  useEffect(() => {
+    api.get('/api/lead-tabs')
+      .then((d) => {
+        setHiddenTabs(Array.isArray(d?.hidden) ? d.hidden : [])
+        setGrouped(d?.grouped !== false)
+      })
+      .catch(() => setHiddenTabs([]))
+  }, [])    // kaunsa document generate ho raha hai
   const [genMsg, setGenMsg] = useState('')
   const [preview, setPreview] = useState(null)  // { kind, title, html } — quote/invoice preview modal
   const [ai, setAi] = useState(null)            // AI-enriched read-only insights (Leads dashboard wale fields)
@@ -1322,12 +1422,18 @@ export default function LeadPanel({ conv, onClose }) {
   const [ohShortDraft, setOhShortDraft] = useState('')
   const [ohMissing, setOhMissing] = useState([])       // quote ke liye jo cheezein missing hain
   const [ohMissSel, setOhMissSel] = useState(() => new Set())   // missing me se kaunse bhejne hain
+  const [ohMissEdit, setOhMissEdit] = useState({})   // agent ne sawaal ka matn badla ho to wahi
   // (2) Structured order details — summary se nikale hue fields, table me editable.
   // Quote ISI se banta hai, summary ke text se dobara nahi. Jo agent yahan theek
   // karta hai wahi quotation me jata hai.
   const [ohStruct, setOhStruct] = useState(null)
   const [ohStructBusy, setOhStructBusy] = useState(false)
   const [osTab, setOsTab] = useState('summary')   // Order Summary ke andar ka sub-tab
+  // Order Summary ka approval / sent — server par conversation.os_status (24 Nov 2026).
+  const [osStatus, setOsStatus] = useState(null)
+  const [osStatusBusy, setOsStatusBusy] = useState(false)
+  // xv Overview ke header ke liye bundle ki shanakht (bundle me ho to; warna "Not recorded").
+  const [ovMeta, setOvMeta] = useState({})
 
   const cid = conv?.id
   const toast = useToast()
@@ -1347,14 +1453,26 @@ export default function LeadPanel({ conv, onClose }) {
     setOhSummary(saved)
     setOhShort(extra.short || '')
     setOhMissing(Array.isArray(extra.missing) ? extra.missing : [])
-    setOhMissSel(new Set())
+    setOhMissSel(new Set()); setOhMissEdit({})
     setOhStruct(extra.struct || null); setOhStructBusy(false)
     setOsTab('summary')
     setOhShortEdit(false); setOhShortDraft('')
     setOhCount(0)
     setOhPrompt(''); setOhEditing(false); setOhFilledQuote(false)
     setArtSeed(null)          // pichhli chat ka dragged artwork nayi chat me na jaye
+    setOsStatus(null)
   }, [cid])
+  // Artwork Vault → "Send to Sales Order" (owner, 1 Dec 2026): the ticked artworks become the order's lines,
+  // the same path as adding artworks from the Artwork panel. Taken once, only for its own chat.
+  useEffect(() => {
+    if (!cid) return
+    let h = null
+    try { h = JSON.parse(sessionStorage.getItem('crm:order-artworks') || 'null') } catch { h = null }
+    if (!h || h.conversationId !== cid || !Array.isArray(h.arts) || !h.arts.length || Date.now() - (h.at || 0) > 10 * 60e3) return
+    try { sessionStorage.removeItem('crm:order-artworks') } catch { /* private mode */ }
+    setArtSeed((p) => ({ arts: h.arts, nonce: (p?.nonce || 0) + 1 }))
+    goTab('order')
+  }, [cid])  // eslint-disable-line react-hooks/exhaustive-deps
   // Order Summary ka prompt + model (settings me saved) — tab khulte hi load.
   // Printshop ke forms me agent ka un-saved kaam hota hai. Tab badalne par ye components
   // unmount ho jate the aur wo kaam ud jata tha — ab jo tab ek baar khul gaya wo mounted
@@ -1362,7 +1480,10 @@ export default function LeadPanel({ conv, onClose }) {
   const [seenTabs, setSeenTabs] = useState(() => new Set())
   useEffect(() => { setSeenTabs((v) => v.has(tab) ? v : new Set(v).add(tab)) }, [tab])
   useEffect(() => { setSeenTabs(new Set()) }, [cid])
-  const keepMounted = (id, node) => seenTabs.has(id)
+  // The open tab always renders, even before the effect above has noted it: the chat-change reset below
+  // runs after it and wiped the note when the panel mounted already on this tab — the Artwork Vault's
+  // "Send to Sales Order" landed on a blank Sales Order (owner, 1 Dec 2026).
+  const keepMounted = (id, node) => (seenTabs.has(id) || tab === id)
     ? <div key={id} style={tab === id ? undefined : { display: 'none' }}>{node}</div>
     : null
 
@@ -1370,11 +1491,18 @@ export default function LeadPanel({ conv, onClose }) {
   useEffect(() => {
     if (tab !== 'orderhistory' || !cid) return
     if (ohCfgCid.current === cid) return          // isi chat ke liye pehle hi load ho chuka
-    ohCfgCid.current = cid
+    // Nishaan sirf DONO jawab aa jane ke baad lagta hai. Pehle request se pehle lag jata tha:
+    // tab jaldi chhoda to jawab "live=false" me gir jata aur status kabhi load na hota.
     let live = true
-    api.get(`/api/order-summary/config?cid=${encodeURIComponent(cid)}`)
-      .then((r) => { if (live) { setOhCfg(r); setOhCount(Number(r?.count) || 0) } })
-      .catch(() => { /* defaults chalte rahenge */ })
+    Promise.all([
+      api.get(`/api/order-summary/config?cid=${encodeURIComponent(cid)}`).catch(() => null),
+      api.get(`/api/xv/order-summary-status/${encodeURIComponent(cid)}`).catch(() => undefined),
+    ]).then(([r, st]) => {
+      if (!live) return
+      if (r) { setOhCfg(r); setOhCount(Number(r?.count) || 0) }
+      if (st !== undefined) setOsStatus(st?.status || null)
+      if (r && st !== undefined) ohCfgCid.current = cid
+    })
     return () => { live = false }
   }, [tab, cid])   // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1418,7 +1546,8 @@ export default function LeadPanel({ conv, onClose }) {
     if (!cid || !src) return null
     setOhStructBusy(true)
     try {
-      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}/to-quote`, { summary: src })
+      // Owner ki Markdown summary me Missing Fields / Corrections / Order Actions order ka data nahi.
+      const r = await api.post(`/api/leads/order-summary/${encodeURIComponent(cid)}/to-quote`, { summary: stripExcluded(src) })
       const q = (r?.quote && typeof r.quote === 'object') ? r.quote : null
       if (!q || !Object.keys(q).length) { toast('Nothing in the summary could be turned into order details', 'error'); return null }
       // Kabhi-kabhi AI row ka amount deta hai par unit_price nahi. Quote sirf rate
@@ -1465,8 +1594,8 @@ export default function LeadPanel({ conv, onClose }) {
         return add.length ? { ...r, item_name: (name ? name + ' - ' : '') + add.join(' ') } : r
       })
       if (rows.length) q.line_items = rows                      // khaali rows purane items na mitayein
-      const pre = await psLead.refreshPrefill(q)
-      setOhFilledQuote(true); setQuoteOpen((n) => n + 1); setTab('quote')
+      const pre = await psLead.refreshPrefill(q, 'order_summary')
+      setOhFilledQuote(true); setQuoteOpen((n) => n + 1); goTab('quote')
       // Batao ki asal me kya bhara — warna pata hi nahi chalta ki kaam hua ya nahi.
       const nRows = Array.isArray(pre?.rows) ? pre.rows.length : (q.line_items?.length || 0)
       const bits = [nRows ? `${nRows} line ${nRows === 1 ? 'item' : 'items'}` : null,
@@ -1490,9 +1619,10 @@ export default function LeadPanel({ conv, onClose }) {
       setOhSummary(s)
       setOhShort(r?.short || '')
       setOhMissing(missing)
-      setOhMissSel(new Set())
+      setOhMissSel(new Set()); setOhMissEdit({})
       setOhStruct(null)          // purani chat/purane run ki table naye summary par na tiki rahe
       if (r?.count != null) setOhCount(Number(r.count) || 0)   // har generate par +1
+      if (r?.os_status) setOsStatus(r.os_status)               // revision = wapas Pending
       try { if (s) localStorage.setItem('oh-' + cid, s) } catch { /* ignore */ }
       ohxSave({ short: r?.short || '', missing, struct: null })
       // (1) ke turant baad (2): summary ko structured fields me todo, taaki table
@@ -1510,24 +1640,73 @@ export default function LeadPanel({ conv, onClose }) {
     try { if (cid) { v ? localStorage.setItem('oh-' + cid, v) : localStorage.removeItem('oh-' + cid) } } catch { /* ignore */ }
     // Summary badal gayi to (2) ki table ab purani baat keh rahi hai — dobara nikalo,
     // warna agent edit karta kuch aur hai aur quote me jata kuch aur.
+    // Badla hua text = naya version: approval wapas Pending (server par).
+    if (changed && cid) {
+      api.put(`/api/xv/order-summary-status/${encodeURIComponent(cid)}`, { revised: true })
+        .then((r) => setOsStatus(r?.status || null)).catch(() => {})
+    }
     if (changed && v) await extractStructured(v)
+  }
+
+  // Order Summary document → customer. Text customerTextFor() banata hai (OrderSummaryDoc).
+  // Ek message ki had: Messenger ~2000 harf, Instagram ~1000 — isliye 1900 / 900 par paragraphs
+  // se toda jata hai. "Sent" sirf AAKHRI hisse par server (osMark) asal send ke baad lagata hai.
+  // Beech me koi hissa fail ho to wahi yaad rehta hai: dobara bhejne par sirf baaki hisse jaate
+  // hain (pehle wale dobara nahi), aur screen batati hai kitne pahunch gaye.
+  const osIsIg = String(conv?.channel || '').toLowerCase().includes('insta') || String(cid || '').startsWith('ig:')
+  const osSendLimit = osIsIg ? 900 : 1900
+  const osJob = useRef(null)          // { cid, text, parts, done }
+  const sendOsDoc = async (text) => {
+    const body = String(text || '').trim()
+    if (!cid || !body) return { ok: false, delivered: 0, total: 0 }
+    let job = osJob.current
+    if (!job || job.cid !== cid || job.text !== body) job = osJob.current = { cid, text: body, parts: splitForSend(body, osSendLimit), done: 0 }
+    const total = job.parts.length
+    setOhSending(true)
+    try {
+      for (let i = job.done; i < total; i++) {
+        const last = i === total - 1
+        const r = await api.post('/api/meta/send', { conversationId: cid, text: job.parts[i], clientTs: Date.now() + i, clientId: `ordsum-${Date.now()}-${i}`, ...(last ? { osMark: true } : {}) })
+        job.done = i + 1
+        if (last && r?.os_status) setOsStatus(r.os_status)
+      }
+      osJob.current = null
+      toast(total > 1 ? `Order summary sent to the customer (${total} messages)` : 'Order summary sent to the customer', 'success')
+      return { ok: true, delivered: total, total }
+    } catch (e) {
+      const d = job.done
+      toast(d ? `Parts 1–${d} of ${total} delivered, then: ${e?.message || 'send failed'}` : (e?.message || 'Could not send the summary'), 'error')
+      return { ok: false, delivered: d, total }
+    } finally { setOhSending(false) }
+  }
+  const setOsApproval = async (on) => {
+    if (!cid) return
+    setOsStatusBusy(true)
+    try {
+      const r = await api.put(`/api/xv/order-summary-status/${encodeURIComponent(cid)}`, { approval: on ? 'approved' : 'pending' })
+      setOsStatus(r?.status || null)
+      toast(on ? 'Marked as approved' : 'Approval undone — back to Pending', 'success')
+    } catch (e) { toast(e?.message || 'Could not update the approval', 'error') }
+    finally { setOsStatusBusy(false) }
   }
   // Send the order summary into the customer's conversation as a message.
   // Har chuna hua sawaal apne ALAG message me jata hai, ek numbered list me nahi.
   // Customer ek sawaal ka jawab de kar agle par aa sake — ek lambi list par log
   // aksar sirf pehle ya aakhri point ka jawab dete hain. Upar wali "please send
   // this" line bhi hat gayi: sawaal khud hi apni baat keh dete hain.
+  // Sawaal ka matn: agent ne badla ho to wahi, warna AI ka likha hua.
+  const missingText = (m, i) =>
+    (ohMissEdit[i] ?? String(m?.customer_question || m?.reason || m?.field || ''))
   const missingPicks = () => ohMissing
-    .filter((_, i) => ohMissSel.has(i))
-    .map((m) => String(m.customer_question || m.reason || m.field || '').trim())
-    .filter(Boolean)
+    .map((m, i) => ({ i, text: missingText(m, i).trim() }))
+    .filter(({ i, text }) => ohMissSel.has(i) && text)
   const sendMissingToChat = async () => {
     const picks = missingPicks()
     if (!cid || !picks.length) return
     setOhSending(true)
     let sent = 0
     try {
-      for (const text of picks) {
+      for (const { text } of picks) {
         await api.post('/api/meta/send', {
           conversationId: cid, text,
           clientTs: Date.now(), clientId: `ordmiss-${Date.now()}-${sent}`,
@@ -1553,14 +1732,20 @@ export default function LeadPanel({ conv, onClose }) {
     finally { setOhSending(false) }
   }
 
+  // Purani 3-step screen ka "Send to Chat" — ab wahi text aur wahi raasta jo naye document ka
+  // (customerTextFor + sendOsDoc: tukde, resume, osMark → Sent). Pehle kachchi AI summary jati thi.
+  // OS number = chat ke LD- number wale wahi aakhri 6 hindse.
+  const osNum = /\d/.test(String(cid || '')) ? 'OS-' + String(cid).replace(/\D/g, '').slice(-6) : ''
+  const osCustomerText = () => customerTextFor({ struct: ohStruct, summary: ohSummary, closing: ohCfg?.closing || '',
+    osNumber: osNum, customerName: conv?.name || '' })
   const sendOhToChat = async () => {
     if (!cid || !ohSummary.trim()) return
-    setOhSending(true)
-    try {
-      await api.post('/api/meta/send', { conversationId: cid, text: ohSummary.trim(), clientTs: Date.now(), clientId: `ordsum-${Date.now()}` })
-      toast('Order summary sent to the chat', 'success')
-    } catch (e) { toast(e?.message || 'Could not send the summary', 'error') }
-    finally { setOhSending(false) }
+    const text = osCustomerText()
+    const resume = osJob.current && osJob.current.cid === cid && osJob.current.text === text.trim() && osJob.current.done > 0
+    const q = resume ? `Send the remaining parts (${osJob.current.done + 1}–${osJob.current.parts.length}) of the order summary?`
+      : `Send this order summary to ${conv?.name || 'the customer'}?\n\n${text}`
+    if (!window.confirm(q)) return
+    await sendOsDoc(text)
   }
 
   // gpt-4o extract 10-40s lamba hota hai; is dauran network blip / backend-restart se browser
@@ -1613,12 +1798,13 @@ export default function LeadPanel({ conv, onClose }) {
   useEffect(() => {
     if (!cid) return
     let cancelled = false
-    setVals({}); setFilled({}); setFs({}); setErr(''); setCompleted(false); setScore(null); setTab('pending'); setAi(null); setAudit({})
+    setVals({}); setFilled({}); setFs({}); setErr(''); setCompleted(false); setScore(null); setTab(embedded && jumpTo?.tab ? jumpTo.tab : 'pending'); setAi(null); setAudit({}); setOvMeta({})   // extended view: wahi tab jo khidki ne manga (Overview), 'pending' nahi
     api.get(`/api/leads/panel/${encodeURIComponent(cid)}`)
       .then((b) => {
         if (cancelled) return
         const flat = flatten(b)
         setVals(flat); setAi(b?.ai || null); setAudit(b?.field_audit || {})
+        setOvMeta({ customerName: b?.customerName || '', leadId: b?.lead_id ?? b?.lead?.lead_id ?? '', customerId: b?.customer_id ?? b?.customer?.customer_id ?? '' })   // xv Overview header
         // DB me jo fields pehle se saved hain unhe turant "✓ Saved" (green) dikhao — taaki agent
         // ko pata rahe kya ho chuka; wo baaki/naye fields incrementally validate karta rahe.
         const savedFs = {}
@@ -1667,6 +1853,12 @@ export default function LeadPanel({ conv, onClose }) {
 
   // Preview — abhi panel me jo values hain (saved + unsaved) unse hi document banta hai,
   // isliye generate se pehle bhi dekha ja sakta hai.
+  // Jis tab par agent khara tha wo Settings se chhupa diya gaya — khali panel
+  // dikhane ke bajaye Lead par le aate hain.
+  useEffect(() => {
+    if (!embedded && hiddenTabs.length && hiddenTabs.includes(tab)) setTab('lead')
+  }, [hiddenTabs, tab, embedded])
+
   const DOC_LABEL = { quotation: 'Quotation', invoice: 'Invoice', order: 'Sales Order' }
   const docNumber = (kind) => kind === 'invoice' ? vals.invoice_number : kind === 'order' ? vals.order_number : vals.quote_number
   const openPreview = (kind) => setPreview({
@@ -1700,7 +1892,7 @@ export default function LeadPanel({ conv, onClose }) {
     setErr(''); setCompleted(false)
     const failed = await saveAll()
     if (failed.length) {
-      const t = tabOfKey(failed[0]); if (t) setTab(t)   // pehle fail field wale tab pe le jao
+      const t = tabOfKey(failed[0]); if (t) goTab(t)   // pehle fail field wale tab pe le jao
       setErr('These fields did not save — fix them and Submit again: ' + failed.map((k) => `${labelOf(k)}${saveErrs.current[k] ? ` (${saveErrs.current[k]})` : ''}`).join(' · '))
       return
     }
@@ -1741,7 +1933,7 @@ export default function LeadPanel({ conv, onClose }) {
   // Pending section pe click -> us tab pe jao aur us section ke SAARE pending fields
   // ek saath highlight karo (pehle wale par scroll + focus).
   const goToSection = (tabId, keys) => {
-    setTab(tabId)
+    goTab(tabId)
     setTimeout(() => {
       let first = null
       keys.forEach((k) => {
@@ -1789,7 +1981,21 @@ export default function LeadPanel({ conv, onClose }) {
   // Product & Artwork is gone: the product detail is now captured on the
   // quotation itself (category, style, colour, size, qty), which is where
   // Printshop keeps it, so a second place to type it only invited disagreement.
-  const TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['orderhistory', 'Order Summary'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['payment', 'Payment'], ['order', 'Sales Order'], ['shipping', 'Delivery']]
+  const ALL_TABS = [['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'], ['orderhistory', 'Order Summary'], ['mockups', 'Mockups'], ['quote', 'Quote'], ['invoice', 'Invoice'], ['paylink', 'Payment Link'], ['payment', 'Receipt'], ['order', 'Sales Order'], ['shipment', 'Shipment'], ['shipping', 'Delivery']]
+  // Settings me jo tab chhupaye gaye hain wo qatar me nahi aate. Un ka maal
+  // banta hi nahi — neeche har tab apne naam se mount hota hai, aur chhupa hua
+  // tab kabhi active nahi hota.
+  const TABS = ALL_TABS.filter(([k]) => !hiddenTabs.includes(k))
+
+  // Guchhe — sirf wahi jin me koi tab bacha ho (chhupaye gaye nikal chuke hain).
+  const groupOfTab = (k) => (TAB_GROUPS.find(([, , keys]) => keys.includes(k)) || TAB_GROUPS[0])[0]
+  const GROUPS = TAB_GROUPS
+    .map(([id, label, keys]) => [id, label, TABS.filter(([k]) => keys.includes(k))])
+    .filter(([, , items]) => items.length)
+  // Jis guchhe ka tab khula hai wahi guchha khula rehta hai — alag se yaad
+  // rakhne ki zarurat nahi, aur dono kabhi alag nahi par sakte.
+  const openGroup = groupOfTab(tab)
+  const groupTabs = (GROUPS.find(([id]) => id === openGroup) || GROUPS[0] || [, , TABS])[2]
   // Readable columns: panel ki chaudai ke hisaab se (chhote panel me 1-2, wide me 3). Cramped nahi.
   const grid = wide
     ? 'grid gap-3 grid-cols-2 lg:grid-cols-3'
@@ -1800,22 +2006,32 @@ export default function LeadPanel({ conv, onClose }) {
       onChange={(v) => setVal(k, v)} onValidate={validate(k)} locked={!canValidate(tabOfKey(k))} auditInfo={audit[k]} />
   ))
 
-  const shell = wide
-    ? 'fixed inset-0 z-40 flex flex-col bg-white'
+  // Extended view ke document tabs (Overview, Order Summary, Quotation, Invoice, Sales Order,
+  // Receipt, Shipment, Delivery) ki apni toolbar/footer hai — LeadPanel ki Artwork/Extract patti
+  // aur Save Draft / Submit footer wahan doosra footer ban jate the. Lead/Customer/Pending/Mockups par rehte hain.
+  const docChrome = !embedded || !XV_DOC_TABS.has(tab)
+  const shell = (wide && docChrome)
+    ? 'fixed inset-0 z-40 flex flex-col bg-white max-lg:z-[65]'
     : 'relative flex h-full flex-col overflow-hidden border-l border-slate-200 bg-white'
 
   return (
     <aside id="ai-panel" className={shell}>
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-gradient-to-br from-sky-500 to-blue-600 text-white">📋</span>
-          <div>
-            <h3 className="text-sm font-bold leading-4">Lead Details</h3>
-            <div className="text-[10px] text-slate-500">{conv?.name || 'Unknown'} · {conv?.channel || ''}</div>
+      {/* Phone par pehle ye ek lambi line thi jo screen se choudi ho jati — aur sab se
+          daayein wala Close, panel ka akela bahar ka rasta, kat jata. Ab naam chhota
+          hota hai aur buttons ke label chhup kar sirf nishan rehte hain. */}
+      {docChrome && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 max-sm:px-3">
+        {/* Unwan kam az kam ~9rem rakhta hai; jagah kam ho to buttons agli line me chale
+            jaate hain. Pehle (phone ki fix ke baad) computer ki tang panel me unwan sikud
+            kar bilkul gayab ho jata tha — sirf buttons dikhte the. */}
+        <div className={`flex min-w-0 flex-1 basis-[9rem] items-center gap-2 ${embedded ? 'hidden' : ''}`}>
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-sky-500 to-blue-600 text-white">📋</span>
+          <div className="min-w-0">
+            <h3 className="truncate text-sm font-bold leading-4">Lead Details</h3>
+            <div className="truncate text-[10px] text-slate-500">{conv?.name || 'Unknown'} · {conv?.channel || ''}</div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 max-sm:gap-1">
           {/^(fb|ig):/.test(String(cid || '')) && (
             <button onClick={async () => { const w = window.open('', '_blank'); try { const r = await api.get(`/api/meta/messenger-link/${encodeURIComponent(cid)}`); if (w) w.location.href = r?.url || 'https://business.facebook.com/latest/inbox/all' } catch { if (w) w.location.href = 'https://business.facebook.com/latest/inbox/all' } }}
               title="Open in Facebook Messenger" className="grid h-8 w-8 place-items-center rounded-lg text-blue-600 hover:bg-blue-50">
@@ -1824,36 +2040,55 @@ export default function LeadPanel({ conv, onClose }) {
           )}
           <button onClick={() => setShowArt((v) => !v)} disabled={!cid} title="Customer's final artworks — drag onto the Sales Order"
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold disabled:opacity-50 ${showArt ? 'bg-fuchsia-600 text-white hover:bg-fuchsia-700' : 'bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100'}`}>
-            🎨 Artwork
+            🎨<span className="max-sm:hidden"> Artwork</span>
           </button>
           <button onClick={runExtract} disabled={extracting || !cid} title="Re-extract from chat"
             className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
-            {extracting ? 'Extracting…' : '✨ Extract'}
+            {extracting ? <>…<span className="max-sm:hidden">Extracting</span></> : <>✨<span className="max-sm:hidden"> Extract</span></>}
           </button>
-          <button onClick={() => setWide((w) => !w)} title={wide ? 'Collapse' : 'Expand'} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100">
+          <button onClick={() => setWide((w) => !w)} title={wide ? 'Collapse' : 'Expand'} className={`grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100 ${wide ? '' : 'max-lg:hidden'}`}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{wide ? <path d="M9 9H4V4M15 9h5V4M9 15H4v5M15 15h5v5" /> : <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />}</svg>
           </button>
-          <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100" aria-label="Close">
+          {!embedded && <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-slate-100 max-lg:h-9 max-lg:w-9" aria-label="Close">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
-          </button>
+          </button>}
         </div>
-      </div>
+      </div>}
 
-      {err && <div className="border-b border-rose-100 bg-rose-50 px-4 py-1.5 text-[11px] text-rose-700">{err}</div>}
+      {/* AI ke provider ka credit/billing rona agent ke kisi kaam ka nahi — wo us
+          ka ilaj nahi kar sakta, aur laal patti panel ke sar par chipki rehti hai.
+          Aise paigham nigal jate hain; baqi ghaltiyan jyun ki tyun dikhti hain. */}
+      {err && !AI_BILLING_NOISE.test(err) && (
+        <div className="border-b border-rose-100 bg-rose-50 px-4 py-1.5 text-[11px] text-rose-700">{err}</div>
+      )}
       {completed && <div className="border-b border-emerald-100 bg-emerald-50 px-4 py-1.5 text-[11px] font-semibold text-emerald-700">✓ Submitted to Decoinks — dashboard data is updated.</div>}
 
       {/* Tabs */}
-      <nav className="nice-scroll flex items-center gap-4 overflow-x-auto border-b border-slate-200 px-4 text-[13px]">
-        {TABS.map(([id, lbl]) => (
-          <button key={id} onClick={() => setTab(id)} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 ${tab === id ? 'border-brand-500 font-semibold text-brand-600' : 'border-transparent font-medium text-slate-500 hover:text-slate-700'}`}>
+      {/* Pehle button ki 2px rangeen line nav ki 1px grey line ke THEEK OOPAR baith'ti thi —
+          do lines ek doosre se joodi (2px brand + 1px grey), jo tab ke nishan se zyada ek
+          progress bar lagta tha. `-mb-px` se button ek pixel neeche khisak jata hai, yani
+          rangeen line grey line ko dhaank leti hai: ek hi saaf 2px underline, beech me gap nahi. */}
+      {!embedded && grouped && GROUPS.length > 1 && (
+        <div className="flex items-center gap-1.5 border-b border-slate-100 px-4 py-2">
+          {GROUPS.map(([id, label, items]) => (
+            <button key={id} onClick={() => setTab(items[0][0])}
+              className={`rounded-lg border px-3 py-1 text-[11.5px] font-bold ${openGroup === id ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 bg-white text-slate-500 hover:text-slate-700'}`}>
+              {label} <span className="font-medium opacity-60">{items.length}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {!embedded && <nav className="nice-scroll flex items-center gap-4 overflow-x-auto border-b border-slate-200 px-4 text-[13px]">
+        {(grouped ? groupTabs : TABS).map(([id, lbl]) => (
+          <button key={id} onClick={() => setTab(id)} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 ${v2 ? '-mb-px' : ''} ${tab === id ? 'border-brand-500 font-semibold text-brand-600' : 'border-transparent font-medium text-slate-500 hover:text-slate-700'}`}>
             {lbl}
             {id === 'pending' && pendings.length > 0 && <span className="grid h-4 min-w-4 place-items-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white">{pendings.length}</span>}
           </button>
         ))}
-      </nav>
+      </nav>}
 
       {/* "Confirm all" bar — is tab ke saare bhare fields ek click me save */}
-      {unsavedKeys.length > 0 && (
+      {unsavedKeys.length > 0 && !(embedded && tab === 'xvoverview') && (
         <div className="flex items-center justify-between gap-2 border-b border-amber-100 bg-amber-50/60 px-4 py-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
             <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />{unsavedKeys.length} field{unsavedKeys.length > 1 ? 's' : ''} filled — not saved
@@ -1867,17 +2102,26 @@ export default function LeadPanel({ conv, onClose }) {
 
       {/* Body */}
       <div className="nice-scroll flex-1 overflow-y-auto px-4 py-3">
-        {tab !== 'pending' && tab !== 'orderhistory' && !canValidate(tab) && (
-          <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800">🔒 Your role doesn't have permission to validate or fill fields in this section — view-only.</div>
+        {tab !== 'pending' && tab !== 'orderhistory' && tab !== 'mockups' && tab !== 'xvoverview' && !canValidate(tab) && (
+          // Poora jumla hai, badge nahi — is liye ye bhi naye look me 12px.
+          <div className={`mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 font-semibold text-amber-800 ${v2 ? 'text-xs' : 'text-[11px]'}`}>🔒 Your role doesn't have permission to validate or fill fields in this section — view-only.</div>
         )}
         {tab === 'pending' && (<div className="space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-800">Pending Validation</h3>
-              <p className="text-[11px] leading-snug text-slate-500">Fields updated by the AI/agent — validate them to confirm in the database. Click any row to jump straight to that field.</p>
+              {/* Ye samjhane wali ibarat hai, koi chip ya label nahi — 11px par phone par
+                  padhna mushkil tha, is liye naye look me kam se kam 12px (text-xs).
+                  Aur copy ab sach bolti hai: neeche "rows" nahi, har section ka ek card
+                  hai; click karne par woh section khulta hai aur uske pending fields
+                  (jo chips ki soorat me dikhte hain) highlight ho jate hain. */}
+              <p className={`${v2 ? 'text-xs' : 'text-[11px]'} leading-snug text-slate-500`}>Fields updated by the AI/agent — validate them to confirm in the database. Click a section to open it and jump to its highlighted fields.</p>
             </div>
             {pendings.length > 0 && (
-              <button onClick={saveAll} disabled={savingAll} className="shrink-0 rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
+              // Emerald sirf isi button par tha jabke panel ke baaqi primary actions brand (indigo)
+              // hain — ek hi jagah do "main" rang. Naye look me brand, nishan aur ginti waisi hi.
+              <button onClick={saveAll} disabled={savingAll} title={`Validate all ${pendings.length} pending fields`}
+                className={`shrink-0 rounded-md px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-60 ${v2 ? 'bg-brand-600 hover:bg-brand-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
                 {savingAll ? 'Saving…' : `✓ Validate all (${pendings.length})`}
               </button>
             )}
@@ -1915,7 +2159,8 @@ export default function LeadPanel({ conv, onClose }) {
           <QualCard q={score} temp={autoTemp} />
           <div className={grid}>{renderFields(LEAD_FIELDS)}</div>
           {vals.stage === 'Lost' && <div className={grid}><Field k="lost_reason" label="Lost Reason" type="text" val={vals.lost_reason} filled={filled.lost_reason} state={fs.lost_reason} onChange={(v) => setVal('lost_reason', v)} onValidate={validate('lost_reason')} locked={!canValidate('lead')} auditInfo={audit['lost_reason']} /></div>}
-          {vals.ai_summary && <div className="rounded-lg bg-violet-50 p-2.5 text-[11px] text-violet-800"><b>✨ AI Summary:</b> {vals.ai_summary}</div>}
+          {/* AI ka summary paragraph hai, chip nahi — naye look me 12px. */}
+          {vals.ai_summary && <div className={`rounded-lg bg-violet-50 p-2.5 text-violet-800 ${v2 ? 'text-xs leading-snug' : 'text-[11px]'}`}><b>✨ AI Summary:</b> {vals.ai_summary}</div>}
         </div>)}
 
         {/* Printshop's New Customer form, and only that. The panel used to show
@@ -1924,13 +2169,48 @@ export default function LeadPanel({ conv, onClose }) {
             still arrives here, as the values this form opens with. */}
         {keepMounted('customer',
           <PrintshopCustomerTab conversationId={cid} lead={psLead} notify={toast}
-            onGoToQuote={() => setTab('quote')} />
+            onGoToQuote={() => goTab('quote')} />
         )}
 
-        {tab === 'orderhistory' && (<div className="space-y-3">
+        {/* xv Pre-Order → Overview: Lead fields teen dabbon me (Validated / To Be Validated /
+            Missing). Sirf parhne ke liye; Validate = wahi saveOne(k). Permission server ke
+            FIELD_SECTION wale section se (customer/product keys ka Lead tab nahi hota). */}
+        {tab === 'xvoverview' && xv && (
+          <XvOverview vals={vals} fs={fs} labels={FIELD_LABELS} conv={conv}
+            header={{ customerName: conv?.name || ovMeta.customerName, company: vals.business_name, customerId: ovMeta.customerId, leadId: ovMeta.leadId }}
+            onValidate={(k) => saveOne(k)}
+            canValidate={(k) => canValidate(ovSectionOf(k) || tabOfKey(k))}
+            onValidateAll={async (keys) => { setSavingAll(true); try { for (const k of keys) await saveOne(k) } finally { setSavingAll(false) } }}
+            busy={savingAll} />
+        )}
+
+        {/* 24 Nov 2026: naya Order Summary document phone (Lead Details) par bhi — purani 3-step screen
+            dono jagah 'Edit order details →' se khulti hai. */}
+        {tab === 'orderhistory' && !osClassic && (
+          <OrderSummaryDoc struct={ohStruct} summary={ohSummary} busy={ohBusy} structBusy={ohStructBusy}
+            editing={ohEditing} draft={ohDraft} onDraftChange={setOhDraft}
+            onEdit={() => { setOhDraft(ohSummary); setOhEditing(true) }} onCancelEdit={() => setOhEditing(false)} onSave={saveOhEdit}
+            sending={ohSending} converting={ohConverting}
+            corrections={ohPrompt} onCorrectionsChange={setOhPrompt} onGenerate={generateOrderHistory} canGenerate={!!cid}
+            onSend={sendOsDoc}
+            onCreateQuotation={() => { if (ohStruct) convertToQuotation(); else goTab('quote') }}
+            onPaymentLink={() => goTab('paylink')} onInvoice={() => goTab('invoice')}
+            onOpenClassic={() => setOsClassic(true)} customerName={conv?.name || ''}
+            osNumber={osNum}
+            status={osStatus} statusBusy={osStatusBusy} onApprove={setOsApproval}
+            closing={ohCfg?.closing || ''} aiMissing={ohMissing}
+            settingsHref={can('page:settings') ? '/settings?tab=ordersummary' : ''}
+            sendLimit={osSendLimit} channelLabel={osIsIg ? 'Instagram' : 'Messenger'} />
+        )}
+
+        {tab === 'orderhistory' && osClassic && (<div className="space-y-3">
+          {(
+            <button onClick={() => setOsClassic(false)} className="text-[11.5px] font-semibold text-brand-600 hover:underline">← Back to the order summary document</button>
+          )}
           <div>
             <h3 className="text-sm font-bold text-slate-800">Order Summary</h3>
-            <p className="text-[11px] leading-snug text-slate-500">Step 1 has the <b>summary</b>, what is still <b>missing</b>, and the <b>short summary</b> for the customer. Step 2 turns it into <b>editable order details</b>; step 3 fills the <b>quotation</b> from them.</p>
+            {/* Wahi baat: samjhane wala paragraph, naye look me 12px. */}
+            <p className={`${v2 ? 'text-xs' : 'text-[11px]'} leading-snug text-slate-500`}>Step 1 has the <b>summary</b>, what is still <b>missing</b>, and the <b>short summary</b> for the customer. Step 2 turns it into <b>editable order details</b>; step 3 fills the <b>quotation</b> from them.</p>
           </div>
           {/* Sub-tabs. Tick = wo step ho chuka, taaki agent ko dikhe kahan tak pahuncha. */}
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
@@ -2068,11 +2348,22 @@ export default function LeadPanel({ conv, onClose }) {
                   </div>
                   {ohMissSel.size > 0 && (
                     <div className="mt-2 border-t border-amber-200 pt-2">
-                      <div className="mb-1.5 space-y-1">
-                        {missingPicks().map((t, i) => (
-                          <p key={i} className="rounded-md bg-white/70 px-2 py-1.5 text-[11px] leading-snug text-slate-600">{t}</p>
+                      {/* Jo bhejne ja rahe hain wahi likha hai, aur wahin badla bhi ja
+                          sakta hai — AI ka sawaal aksar thoda sa theek karna hota hai
+                          aur uske liye pehle koi jagah nahi thi. */}
+                      <div className="mb-1.5 space-y-1.5">
+                        {missingPicks().map(({ i, text }) => (
+                          <textarea key={i} value={text} rows={2}
+                            onChange={(e) => setOhMissEdit((v) => ({ ...v, [i]: e.target.value }))}
+                            className="w-full resize-y rounded-md border border-amber-200 bg-white/80 px-2 py-1.5 text-[11.5px] leading-snug text-slate-700 outline-none focus:border-amber-500" />
                         ))}
-                        <p className="text-[10px] text-amber-700">Each one goes as its own message.</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-amber-700">Each one goes as its own message — edit before sending.</span>
+                          {Object.keys(ohMissEdit).length > 0 && (
+                            <button onClick={() => setOhMissEdit({})}
+                              className="text-[10px] font-semibold text-amber-700 underline hover:text-amber-900">Undo edits</button>
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-bold text-amber-800">{ohMissSel.size} selected</span>
@@ -2287,7 +2578,7 @@ export default function LeadPanel({ conv, onClose }) {
             {ohFilledQuote && (
               <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
                 <span className="text-[11px] font-semibold text-emerald-800">✓ These details were filled into the Quote form.</span>
-                <button onClick={() => setTab('quote')}
+                <button onClick={() => goTab('quote')}
                   className="shrink-0 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">
                   Open Quote →
                 </button>
@@ -2297,6 +2588,10 @@ export default function LeadPanel({ conv, onClose }) {
           </div>
 
         </div>)}
+
+        {/* Shipment: Printshop ki asli shipments — latest ka tracking number, carrier, status,
+            ETA. "Add to message" chat ka message box bharta hai; bhejna agent khud karta hai. */}
+        {tab === 'shipment' && <PrintshopShipmentTab conversationId={cid} notify={toast} />}
 
         {tab === 'shipping' && (<div className="space-y-3">
           <p className="rounded-lg bg-slate-50 p-2 text-[10px] text-slate-400">The shipping address is now in the "Customer" tab. This section is delivery/logistics only.</p>
@@ -2309,9 +2604,15 @@ export default function LeadPanel({ conv, onClose }) {
             minting QT-2026-NNNN while Printshop's book runs Q-2026-NNNN). What
             the chat and the AI captured still arrives here, as the values this
             form opens with. */}
+        {/* Mockups: exact mockups from the Design Studio API (via /api/design-studio,
+            server/designstudio.bridge.js). Agent approves, then records the customer's answer. */}
+        {keepMounted('mockups',
+          <MockupStudio conversationId={cid} lead={psLead} notify={toast} active={tab === 'mockups'} wide={wide} />
+        )}
+
         {keepMounted('quote',
           <PrintshopQuoteTab conversationId={cid} lead={psLead} notify={toast} openCompose={quoteOpen}
-            onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
+            onGoToCustomer={() => goTab('customer')} onGoToInvoice={() => goTab('invoice')} />
         )}
 
         {/* The invoice IS Printshop's, for the same reason the quotation is: one
@@ -2321,8 +2622,18 @@ export default function LeadPanel({ conv, onClose }) {
             than raising a second bill. */}
         {keepMounted('invoice',
           <PrintshopInvoiceTab conversationId={cid} lead={psLead} notify={toast} active={tab === 'invoice'}
-            onGoToCustomer={() => setTab('customer')} onGoToQuote={() => setTab('quote')}
-            onGoToOrder={() => setTab('order')} />
+            onGoToCustomer={() => goTab('customer')} onGoToQuote={() => goTab('quote')}
+            onGoToOrder={() => goTab('order')} />
+        )}
+
+        {/* Payment Link: wahi kaam jo sidebar ke Payment Link safhe par hota hai,
+            magar chat ke andar aur isi chat ke customer par. Saath wale Payment
+            tab se alag hai: wo har invoice ka apna link dikhata hai, jabke yahan
+            link kisi invoice ka mohtaj nahi — advance ya koi bhi aisi adaigi jis
+            ka abhi bill nahi bana. */}
+        {keepMounted('paylink',
+          <PrintshopPaymentLinkTab conversationId={cid} lead={psLead} notify={toast} active={tab === 'paylink'}
+            onGoToCustomer={() => goTab('customer')} />
         )}
 
         {/*
@@ -2338,7 +2649,7 @@ export default function LeadPanel({ conv, onClose }) {
             copyable / sendable to the chat from here. */}
         {keepMounted('payment',
           <PrintshopPaymentTab conversationId={cid} lead={psLead} notify={toast} active={tab === 'payment'}
-            onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
+            onGoToCustomer={() => goTab('customer')} onGoToInvoice={() => goTab('invoice')} />
         )}
 
         {/* Sales Order is Printshop's now, like the others — and this is where
@@ -2347,7 +2658,7 @@ export default function LeadPanel({ conv, onClose }) {
             artwork, review the order, and send it to the chat. */}
         {keepMounted('order',
           <PrintshopSalesOrderTab conversationId={cid} lead={psLead} notify={toast} artworkSeed={artSeed}
-            onGoToCustomer={() => setTab('customer')} onGoToInvoice={() => setTab('invoice')} />
+            onGoToCustomer={() => goTab('customer')} onGoToInvoice={() => goTab('invoice')} />
         )}
       </div>
 
@@ -2364,7 +2675,7 @@ export default function LeadPanel({ conv, onClose }) {
       )}
 
       {/* Footer */}
-      <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-2.5">
+      {docChrome && <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-2.5">
         <button onClick={saveAll} disabled={savingAll} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
           {savingAll ? 'Saving…' : '💾 Save Draft'}
         </button>
@@ -2372,7 +2683,7 @@ export default function LeadPanel({ conv, onClose }) {
           className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
           {savingAll ? 'Saving…' : '✓ Submit / Complete'}
         </button>
-      </div>
+      </div>}
 
       {preview && <DocPreview html={preview.html} title={preview.title} onClose={() => setPreview(null)} />}
 
@@ -2380,7 +2691,7 @@ export default function LeadPanel({ conv, onClose }) {
           visible underneath and an artwork can be dragged straight onto it. */}
       {showArt && cid && (
         <ArtworkPanel cid={cid} name={conv?.name} onClose={() => setShowArt(false)}
-          onPick={addArtworkToOrder} onDragArt={() => setTab('order')} />
+          onPick={addArtworkToOrder} onDragArt={() => goTab('order')} />
       )}
     </aside>
   )

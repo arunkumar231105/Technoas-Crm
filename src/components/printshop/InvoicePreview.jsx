@@ -10,7 +10,7 @@
 // not attach artwork yet, so on a CRM-created invoice those cells read "—".
 // ============================================================
 import { useEffect, useState } from 'react'
-import { printshop } from '../../lib/printshop.js'
+import { printshop, psImgFallback } from '../../lib/printshop.js'
 import { scopeCss } from './scopeCss.js'
 import { downloadPdf } from './docExport.js'
 
@@ -98,7 +98,7 @@ const CO = {
 // An artwork cell. Printshop opens a lightbox from here; the preview only has to
 // show the image, so it renders the image or the same placeholder.
 const Art = ({ src, alt, empty = '—' }) => src
-  ? <img className="art-thumb" src={src} alt={alt} />
+  ? <img className="art-thumb" src={src} alt={alt} onError={psImgFallback} />
   : <div className="art-empty">{empty}</div>
 
 function QrBox({ src, alt }) {

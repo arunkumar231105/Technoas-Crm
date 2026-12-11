@@ -2,6 +2,22 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ===================== CRM ka rang =====================
+   Default wahi purana indigo. `html.skin-brand` par Techno Cas ka laal aa jata hai —
+   logo wala. Rang yahan ek jagah hain, is liye switch se poora CRM badal jata hai. */
+:root {
+  --brand-50: 238 242 255;  --brand-100: 224 231 255; --brand-200: 199 210 254;
+  --brand-300: 165 180 252; --brand-400: 129 140 248; --brand-500: 79 70 229;
+  --brand-600: 67 56 202;   --brand-700: 55 48 163;   --brand-800: 49 46 129;
+  --brand-900: 30 27 75;
+}
+html.skin-brand {
+  --brand-50: 254 242 243;  --brand-100: 253 226 228; --brand-200: 251 201 205;
+  --brand-300: 247 154 162; --brand-400: 240 102 115; --brand-500: 228 18 43;
+  --brand-600: 200 15 36;   --brand-700: 166 12 30;   --brand-800: 127 9 23;
+  --brand-900: 92 7 16;
+}
+
 html, body, #root { height: 100%; }
 body {
   margin: 0;
@@ -41,9 +57,10 @@ input:focus, select:focus, textarea:focus { outline: none; }
   .crm-sidebar {
     position: fixed; top: 0; left: 0; bottom: 0; width: 264px; z-index: 60;
     transform: translateX(-100%); transition: transform .25s ease;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
   }
-  body[data-nav="open"] .crm-sidebar { transform: none; }
+  /* Saaya sirf khule drawer par — band drawer ka saaya screen ke baayen kinare par
+     grey patti ban kar har page par dikhta tha. */
+  body[data-nav="open"] .crm-sidebar { transform: none; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
   body[data-nav="open"] { overflow: hidden; }
 
   /* backdrop only exists while the drawer is open — otherwise it would swallow every tap */
@@ -63,6 +80,101 @@ input:focus, select:focus, textarea:focus { outline: none; }
   #panels[data-mobile="ai"]   > *:not(#ai-panel)   { display: none !important; }
 }
 
+/* ===================== Phone: asal screen, keyboard ke saath =====================
+   `--app-h` = keyboard ke baad bachi hui dikhne wali oonchai (src/lib/viewport.js).
+   100vh phone par address-bar ke neeche tak jata hai aur keyboard par nahi ghat-ta,
+   isliye likhne ka dibba keyboard ke peeche chala jata aur browser poora page upar
+   dhakel deta — chat aage-peeche hoti thi. */
+@media (max-width: 1023px) {
+  .h-screen     { height: var(--app-h, 100dvh); }
+  .min-h-screen { min-height: var(--app-h, 100dvh); }
+
+  /* App wale pages apne andar scroll karte hain; page khud na hile (pull/bounce bhi nahi). */
+  html:has(#app-shell), html:has(.crm-shell),
+  html:has(#app-shell) body, html:has(.crm-shell) body {
+    height: 100%; overflow: hidden; overscroll-behavior: none;
+  }
+
+  /* Shell ek hi row hai, header ki jagah chhod kar. Andar ka column pehle bhi
+     poora 100vh leta tha — upar ki 3.5rem padding ke saath screen se neeche nikal
+     jata tha, aur sab se neeche (likhne ka dibba) kat jata tha. */
+  .crm-shell, #app-shell {
+    grid-template-rows: minmax(0, 1fr);
+    padding-top: calc(3.5rem + env(safe-area-inset-top, 0px));
+  }
+
+  /* App wahin jahan screen ka dikhne wala hissa hai (src/lib/viewport.js).
+     iPhone keyboard khulne par page chhota nahi karta, dikhne wali khidki ko neeche
+     khiska deta hai. App upar hi rehti to khidki me sirf likhne ka dibba aata, neeche
+     khaali kaala hissa aur messages khidki se upar — yahi "UI kharab" tha. Ab app,
+     upar ka header, drawer aur full-screen dialog khidki ke saath chalte hain.
+     `top` hi, `transform` nahi: transform andar ke fixed dialogs ka hisaab bigaad deta. */
+  .crm-shell, #app-shell {
+    position: fixed; left: 0; right: 0;
+    top: var(--vv-top, 0px);
+    height: var(--app-h, 100dvh) !important; min-height: 0 !important;
+  }
+  .crm-mobile-header { top: var(--vv-top, 0px) !important; }
+  .crm-sidebar { top: var(--vv-top, 0px) !important; bottom: auto !important; height: var(--app-h, 100dvh); }
+  .crm-nav-overlay { top: var(--vv-top, 0px); bottom: auto; height: var(--app-h, 100dvh); }
+  .fixed.inset-0 { top: var(--vv-top, 0px); bottom: auto; height: var(--app-h, 100dvh); }
+  .crm-shell > .h-screen, #app-shell > .h-screen { height: auto; min-height: 0; }
+  /* AI Assistant / After Session ka apna header hai, upar ka mobile header nahi — khaali patti na chhodo */
+  .crm-shell:not(:has(.crm-mobile-header)) { padding-top: env(safe-area-inset-top, 0px); }
+  .crm-mobile-header { height: calc(3.5rem + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); }
+  .crm-sidebar { padding-bottom: env(safe-area-inset-bottom, 0px); }
+
+  /* Chat khuli ho to "Inbox" wali patti ki zaroorat nahi — upar ka dark header kaafi hai,
+     aur har pixel messages ko chahiye. List par wo wapas dikhti hai. */
+  #app-shell:has(#panels[data-mobile="chat"]) #inbox-topbar { display: none !important; }
+
+  /* Chat: bubble ke andar lambe link/shabd screen se bahar na jayein */
+  #panel-chat { overscroll-behavior: contain; }
+  #panel-chat [class*="max-w-[min(90%"] { max-width: 88%; overflow-wrap: anywhere; }
+  /* Likhne ka dibba notch/home-bar ke upar */
+  #panel-chat textarea + input + div { padding-bottom: max(.5rem, env(safe-area-inset-bottom, 0px)); }
+
+  /* Keyboard khula hai: likhne aur padhne ki jagah chahiye, upar ki pattiyan hata do.
+     Keyboard band hote hi sab wapas. */
+  html[data-kb="open"] .crm-mobile-header { display: none !important; }
+  html[data-kb="open"] .crm-shell,
+  html[data-kb="open"] #app-shell { padding-top: 0 !important; }
+  html[data-kb="open"] #inbox-topbar,
+  html[data-kb="open"] #chat-meta,
+  html[data-kb="open"] #chat-tabs { display: none !important; }
+  /* Likhte waqt bhi Lead Details + AI Supervisor dikhte rahen; sirf chhote icon hat-te hain. */
+  html[data-kb="open"] #chat-actions > :not(.kb-keep) { display: none !important; }
+  html[data-kb="open"] #chat-header { padding-top: .375rem; padding-bottom: .375rem; }
+  /* Keyboard ke waqt home-bar neeche chhupa hai — us ki padding khaali patti banti thi */
+  html[data-kb="open"] #panel-chat textarea + input + div { padding-bottom: .5rem; }
+  /* Chhote iPhone par keyboard ke upar ~360px bachte hain: likhne ka dibba aur AI ka
+     sujhaav milkar sab na kha jayein, messages bhi dikhte rahein. */
+  html[data-kb="open"] #panel-chat textarea { max-height: 6.5rem; }
+  html[data-kb="open"] #ai-suggest-text { max-height: 3.75rem; overflow-y: auto; }
+
+  /* Message ke tools (react · reply · download · delete) computer par hover se dikhte
+     hain. Touch par hover hota hi nahi: tools chhupe rehte lekin jagah ghere rehte aur
+     bubble ke saath tap karne par anjaane me Delete tak dab jata. Phone par message
+     par tap karne se khulte hain (Dashboard.jsx `toolsFor`). */
+  .msg-tools:not(.is-open) { display: none; }
+  .msg-tools.is-open > div { opacity: 1 !important; }
+
+  /* Artwork ki tairti khidki 460px choudi thi aur mouse se khiskti thi — phone par
+     aadhi screen se bahar, Close samet. Phone par screen ki choudai me, header ke neeche. */
+  .art-float {
+    left: .5rem !important; right: .5rem !important; width: auto !important;
+    top: calc(var(--vv-top, 0px) + 4rem) !important;
+    max-height: calc(var(--app-h, 100dvh) - 4.5rem) !important;
+  }
+  .art-float > div:first-child { cursor: default; }
+}
+
+/* Touch screen, bada tablet ho ya chhota phone — hover wale tools usi tarah tap par */
+@media (hover: none) and (min-width: 1024px) {
+  .msg-tools:not(.is-open) { display: none; }
+  .msg-tools.is-open > div { opacity: 1 !important; }
+}
+
 /* desktop: no mobile chrome, drawer is a normal column */
 @media (min-width: 1024px) {
   .crm-mobile-header, .crm-nav-overlay { display: none !important; }
@@ -75,14 +187,20 @@ input:focus, select:focus, textarea:focus { outline: none; }
 @media (max-width: 1023px) {
   /* iOS 16px se chhote font wale input par focus karte hi page zoom kar deta hai —
      form bharte waqt layout uchhal jaata hai. 16px rakhne se wo zoom nahi hota. */
-  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px; }
+  /* !important: field par laga `text-sm`/`text-xs` class is rule se bhaari padta tha
+     (textarea aur select par), aur chat ka dibba 14px reh kar zoom karwata tha — isi se
+     "Send" daayein kat jata tha. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { font-size: 16px !important; }
+
+  /* Page ka andar wala hissa: 24px ki side padding chhoti screen ki chauthai kha jati thi */
+  main.px-6 { padding-left: 1rem; padding-right: 1rem; }
 
   /* horizontal scrollers (tables, tab strips) — finger se smooth chalein, scrollbar na dikhe */
   .overflow-x-auto { -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .overflow-x-auto::-webkit-scrollbar { height: 0; }
 
   /* dialogs kabhi screen se lambe na hon — andar scroll ho jaye */
-  .fixed.inset-0 > [class*="max-w-"] { max-height: 90vh; overflow-y: auto; }
+  .fixed.inset-0 > [class*="max-w-"] { max-height: calc(var(--app-h, 100dvh) * .9); overflow-y: auto; }
 
   /* sticky table headers phone par bhi kaam ke — scroll me column naam dikhte rahen */
   .nice-scroll table thead th { position: sticky; top: 0; z-index: 1; }
@@ -92,6 +210,15 @@ input:focus, select:focus, textarea:focus { outline: none; }
   header.flex.items-center.justify-between { flex-wrap: wrap; gap: .5rem .75rem; }
   header.flex.items-center.justify-between > * { min-width: 0; }
   header.flex.items-center.justify-between button { white-space: nowrap; }
+  /* h-16 wala header wrap hone par bhi 64px me band rehta tha — doosri line upar wali par
+     chadh jati (Customers ka title search ke neeche kat jata). Oonchai content ke hisaab se. */
+  header.flex.items-center.justify-between.h-16 { height: auto; min-height: 3.5rem; padding-top: .5rem; padding-bottom: .5rem; }
+  header.flex h1.text-2xl { font-size: 1.25rem; line-height: 1.75rem; }
+  /* ⌘K jaise keyboard shortcut ke nishan phone par bekaar hain aur search ki jagah khaate hain */
+  header kbd { display: none !important; }
+  /* Header me search ho to wo apni poori line le — warna title, badge, bell aur user ke
+     beech wo sikud kar ~0px ka reh jata tha aur likhne ki jagah hi nahi bachti thi. */
+  header.flex.items-center.justify-between > :has(input) { flex-basis: 100%; }
 }
 
 /* Collapsible sidebar.
@@ -147,6 +274,27 @@ input:focus, select:focus, textarea:focus { outline: none; }
 #panels[data-filters="collapsed"] #resize-filters { visibility: hidden; }
 #panels[data-ai="closed"]         #resize-ai      { visibility: hidden; }
 
+/* ── Focus: sirf chat + AI Supervisor ───────────────────────────────────────
+   Chat ke header wala ⤢ button. Bayein ka menu aur chaton ki fehrist hat jati
+   hai; jo bachta hai usi ko poori chaudai mil jati hai. AI panel apni chaudai
+   nahi khota (--col-ai waisa hi), sirf beech wala hissa barh jata hai.
+   Nishani sirf tab lagti hai jab koi chat khuli ho — Dashboard me `zoomOn`. */
+/* EXTENDED VIEW wapas (owner, 19 Nov 2026) — 6 Nov ki safed screen ka ilaj: shell ka
+   pehla column `0` nahi, `minmax(0, 1fr)` — chhupi (display:none) sidebar grid me column
+   leti hi nahi, is liye ek hi column chahiye. Bayein chaton ki patli patti (#xv-rail),
+   beech me chat, dayein badi khidki (#xv-panel: Common / Pre-Order / Post-Order). */
+#xv-rail { display: none; }
+@media (min-width: 1024px) {
+  #app-shell[data-zoom="on"] { grid-template-columns: minmax(0, 1fr) !important; }
+  #app-shell[data-zoom="on"] > .crm-sidebar { display: none !important; }
+  /* Chat ↔ khidki ki chaudai agent kheench sakta hai (#resize-ai, 'w-col-xvchat'); default 26%,
+     kam se kam 300px, zyada se zyada 60%. */
+  #panels[data-zoom="on"] { grid-template-columns: 64px minmax(300px, min(var(--col-xvchat, 26%), 60%)) 8px minmax(0, 1fr) !important; }
+  #panels[data-zoom="on"] #panel-list,
+  #panels[data-zoom="on"] #resize-filters { display: none !important; }
+  #panels[data-zoom="on"] #xv-rail { display: flex; }
+}
+
 .resize-handle { cursor: col-resize; position: relative; user-select: none; touch-action: none; background: transparent; }
 /* always-visible thin divider line */
 .resize-handle::before {
@@ -158,6 +306,17 @@ input:focus, select:focus, textarea:focus { outline: none; }
   content: ''; position: absolute; top: 50%; left: 50%; width: 4px; height: 30px;
   transform: translate(-50%,-50%); border-radius: 999px; background: #cbd5e1; transition: background .15s ease;
 }
+/* Workspace screens (21 Nov 2026): agent lambe hisse khud ooncha/neecha kar sake.
+   Kheenchne par browser inline `height` lagata hai — tab max-height/flex hata do warna
+   kheenchna wahin ruk jata hai. Textareas bhi upar-neeche. */
+#xv-panel .xv-resize { resize: vertical; overflow: auto; }
+#xv-panel .xv-resize[style*="height"] { max-height: none !important; min-height: 80px; flex: none !important; }
+#xv-panel textarea { resize: vertical; }
+#xv-panel .xv-resize::-webkit-resizer,
+#xv-panel textarea::-webkit-resizer {
+  background: linear-gradient(135deg, transparent 0 55%, #94a3b8 55% 62%, transparent 62% 72%, #94a3b8 72% 79%, transparent 79%);
+}
+#xv-panel .xv-resize { cursor: auto; }
 .resize-handle:hover::before, .resize-handle.dragging::before,
 .resize-handle:hover::after,  .resize-handle.dragging::after { background: #6366f1; }
 
@@ -181,3 +340,161 @@ input:focus, select:focus, textarea:focus { outline: none; }
   text-align: left; cursor: pointer; color: #334155;
 }
 [data-dropdown-item]:hover { background: rgb(241 245 249); }
+
+
+/* ===================== Dark theme =====================
+   Poora CRM ~30 colour classes par khada hai (slate + white). Har file me
+   `dark:` variant lagane ka matlab hota 2,900+ jagah haath lagana — isliye wo
+   classes yahin, ek jagah, dobara define ki gayi hain. `html.dark` ki wajah se
+   specificity bhi zyada hai, isliye `!important` ki zaroorat nahi.
+
+   Slate ka paimana ulta ho jata hai: jo light me 50 (sabse halka) hai wo dark me
+   sabse gehra surface ban-ta hai, aur 700-900 (gehra text) halka ho jata hai.
+   Brand ka rang wahi rehta hai — pehchaan usi se banti hai.                     */
+
+html.dark {
+  --d-bg:        #0b1220;   /* poore page ka ground */
+  --d-surface:   #111a2b;   /* card / panel (light me bg-white tha)   */
+  --d-surface-2: #17223a;   /* thoda uthaya hua (bg-slate-50/100)     */
+  --d-surface-3: #1f2c48;   /* aur upar (hover, chips)                */
+  --d-line:      #243450;   /* borders aur rings                      */
+  --d-line-soft: #1b273f;
+  --d-text:      #e6edf7;   /* asli matn                              */
+  --d-text-2:    #b3c0d4;   /* halka matn                             */
+  --d-text-3:    #8090a8;   /* aur halka / placeholder                */
+  color-scheme: dark;
+}
+
+html.dark body { background: var(--d-bg); color: var(--d-text); }
+
+/* ---- surfaces ---- */
+html.dark .bg-white       { background-color: var(--d-surface); }
+html.dark .bg-slate-50    { background-color: var(--d-surface-2); }
+html.dark .bg-slate-100   { background-color: var(--d-surface-2); }
+html.dark .bg-slate-200   { background-color: var(--d-surface-3); }
+html.dark .bg-slate-300   { background-color: var(--d-surface-3); }
+html.dark .bg-slate-400   { background-color: #33415c; }
+html.dark .bg-slate-500   { background-color: #3d4c6a; }
+html.dark .bg-slate-700,
+html.dark .bg-slate-800,
+html.dark .bg-slate-900,
+html.dark .bg-black       { background-color: #060b14; }
+
+/* aadhe-shafaaf surfaces (bg-white/70, bg-slate-50/40 waghera) */
+html.dark [class*="bg-white/"]    { background-color: rgba(23, 34, 58, .72); }
+html.dark [class*="bg-slate-50/"] { background-color: rgba(23, 34, 58, .55); }
+
+/* ---- text ---- */
+html.dark .text-slate-900,
+html.dark .text-slate-800,
+html.dark .text-slate-700 { color: var(--d-text); }
+html.dark .text-slate-600 { color: var(--d-text-2); }
+html.dark .text-slate-500 { color: var(--d-text-2); }
+html.dark .text-slate-400 { color: var(--d-text-3); }
+html.dark .text-slate-300 { color: var(--d-text-3); }
+/* text-white gehre brand button par hai — usay haath nahi lagana */
+
+/* ---- lines ---- */
+html.dark .border-slate-50,
+html.dark .border-slate-100 { border-color: var(--d-line-soft); }
+html.dark .border-slate-200,
+html.dark .border-slate-300 { border-color: var(--d-line); }
+html.dark .ring-slate-100   { --tw-ring-color: var(--d-line-soft); }
+/* Unread chat ka neela kinara dark par bhi utna hi halka rehna chahiye. */
+html.dark .ring-sky-200      { --tw-ring-color: rgba(14,165,233,.35); }
+html.dark .ring-slate-200,
+html.dark .ring-slate-300,
+html.dark .ring-slate-400   { --tw-ring-color: var(--d-line); }
+html.dark .divide-slate-100 > * + * { border-color: var(--d-line-soft); }
+html.dark .divide-slate-200 > * + * { border-color: var(--d-line); }
+
+/* ---- form fields ---- */
+html.dark input, html.dark select, html.dark textarea {
+  background-color: var(--d-surface-2);
+  color: var(--d-text);
+  border-color: var(--d-line);
+}
+html.dark input::placeholder, html.dark textarea::placeholder { color: var(--d-text-3); }
+html.dark option { background-color: var(--d-surface-2); color: var(--d-text); }
+
+/* ---- halke rang ke chips (emerald-50, amber-50 waghera): dark par
+        halka background chubhta hai, isliye rang rakh kar ground gehra   ---- */
+html.dark [class*="bg-emerald-50"] { background-color: rgba(16,185,129,.12); }
+html.dark [class*="bg-amber-50"]   { background-color: rgba(245,158,11,.12); }
+/* Inbox chat: message skeleton, sticky din-label aur note-mode composer ke dark rang */
+html.dark .bg-brand-100      { background-color: rgb(var(--brand-500) / .22); }
+html.dark .bg-white\/95      { background-color: var(--d-surface); }
+html.dark .border-amber-300,
+html.dark .border-amber-400  { border-color: rgba(245,158,11,.45); }
+html.dark [class*="bg-rose-50"]    { background-color: rgba(244,63,94,.12); }
+html.dark [class*="bg-sky-50"]     { background-color: rgba(14,165,233,.12); }
+html.dark [class*="bg-violet-50"]  { background-color: rgba(139,92,246,.14); }
+html.dark [class*="bg-brand-50"]   { background-color: rgba(79,70,229,.16); }
+html.dark .text-emerald-700 { color: #5eead4; }
+html.dark .text-amber-700,
+html.dark .text-amber-800   { color: #fcd34d; }
+html.dark .text-rose-600,
+html.dark .text-rose-700    { color: #fda4af; }
+html.dark .text-sky-700     { color: #7dd3fc; }
+html.dark .text-violet-700  { color: #c4b5fd; }
+html.dark .text-brand-600,
+html.dark .text-brand-700,
+html.dark .text-brand-800   { color: rgb(var(--brand-300)); }
+
+/* ---- saaya: gehre ground par kaali parchhai dikhti nahi ---- */
+html.dark .shadow-sm { box-shadow: 0 1px 2px rgba(0,0,0,.5); }
+html.dark .shadow, html.dark .shadow-card { box-shadow: 0 2px 6px rgba(0,0,0,.55); }
+html.dark .shadow-md, html.dark .shadow-soft { box-shadow: 0 6px 18px rgba(0,0,0,.55); }
+html.dark .shadow-lg, html.dark .shadow-pop { box-shadow: 0 14px 34px rgba(0,0,0,.6); }
+
+/* ---- scrollbar aur selection ---- */
+html.dark .nice-scroll::-webkit-scrollbar-thumb { background: #2b3a58; }
+html.dark .nice-scroll::-webkit-scrollbar-thumb:hover { background: #3a4c70; }
+html.dark .nice-scroll { scrollbar-color: #2b3a58 transparent; }
+html.dark ::selection { background: #312e81; color: #e0e7ff; }
+
+/* ---- tasveerein dark par bhi apne asli rang me rehni chahiye ---- */
+html.dark img { opacity: .96; }
+
+/* ===================== "Naya look" (usability audit) =====================
+   Sab kuch `html[data-ui="v2"]` ke peeche hai. Top bar ke switch se `data-ui="classic"`
+   hote hi yeh poora hissa lagna band — CRM bilkul pehle jaisa (src/lib/uiPref.js).
+   Rangon wale niyam sirf light theme par (`:not(.dark)`): dark theme ke apne rang
+   upar define hain, aur yeh unhein kuchal dete. */
+
+/* 1. Matn ke 19 rang the. Ek jaise kaam ke liye milte-julte shade ek kar diye:
+      bohat gehra slate ek, bohat halka slate (jo parhne me mushkil tha) ek darja gehra,
+      aur har rang ka "600/700" ek hi. */
+html[data-ui="v2"]:not(.dark) .text-slate-900 { color: #1e293b; }            /* = slate-800 */
+html[data-ui="v2"]:not(.dark) .text-slate-400 { color: #64748b; }            /* = slate-500, behtar contrast */
+html[data-ui="v2"]:not(.dark) .text-violet-600 { color: #6d28d9; }           /* = violet-700 */
+html[data-ui="v2"]:not(.dark) .text-amber-600  { color: #b45309; }           /* = amber-700 */
+html[data-ui="v2"]:not(.dark) .text-sky-600    { color: #0369a1; }           /* = sky-700 */
+html[data-ui="v2"]:not(.dark) .text-brand-700  { color: #4338ca; }           /* = brand-600 */
+
+/* 2. Button ki 39 shaklein thin — zyada tar farq kone (md / lg / xl) aur focus ka tha.
+      Ek kona, aur keyboard se chalne walon ke liye har button par ek jaisa focus ring. */
+html[data-ui="v2"] button.rounded-md,
+html[data-ui="v2"] button.rounded-xl { border-radius: .5rem; }
+html[data-ui="v2"] button:focus-visible,
+html[data-ui="v2"] a:focus-visible { outline: 2px solid #6366f1; outline-offset: 2px; }
+
+/* 3. Sab se bada unwan 14px aur aam matn 12px — farq hi nahi dikhta tha.
+      Chat me customer ka naam aur upar "Inbox" saaf bade. */
+html[data-ui="v2"] #chat-header h2 { font-size: 1.125rem; line-height: 1.5rem; }
+html[data-ui="v2"] #inbox-topbar > div:first-child > span.text-sm { font-size: 1rem; }
+
+/* 28. Pehle dhoondo, phir chhaano: search filters ke upar. */
+html[data-ui="v2"] #panel-list > #filters-header { order: 1; }
+html[data-ui="v2"] #panel-list > #list-search    { order: 2; }
+html[data-ui="v2"] #panel-list > #list-toolbar   { order: 3; }
+html[data-ui="v2"] #panel-list > #filters-body   { order: 4; }
+html[data-ui="v2"] #panel-list > #filters-list   { order: 5; }
+
+/* 18. Lead ya AI panel khulne par chat header tang ho jata hai aur customer ka naam
+       (header ki sab se zaroori cheez) sikud kar gayab ho jata tha — sirf buttons bachte
+       the. Naye look me naam kam az kam 12rem rakhta hai; jagah na ho to buttons agli
+       line me chale jaate hain. */
+html[data-ui="v2"] #chat-header { flex-wrap: wrap; row-gap: .5rem; }
+html[data-ui="v2"] #chat-header > div:first-child { min-width: 12rem; }
+html[data-ui="v2"] #chat-actions { margin-left: auto; }

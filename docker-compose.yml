@@ -51,7 +51,9 @@ services:
     build: ./server
     container_name: technocas_mcp
     command: ["node", "mcp-server.js"]
-    env_file: ./server/.env       # DATABASE_URL + MCP_MODE/MCP_PORT/MCP_TOKEN
+    env_file:
+      - ./server/.env             # MCP_MODE/MCP_PORT/MCP_TOKEN
+      - ./server/.env.mcp         # overrides DATABASE_URL with the crm_readonly role (SELECT only)
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

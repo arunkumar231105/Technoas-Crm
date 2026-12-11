@@ -79,7 +79,7 @@ function useElapsed(startedAt, running) {
 // parti hai, kyunki inbox conversation ke id par khulta hai.
 const LEAD_NO = /^LD-\d{4,}$/i;
 
-function TaskDetail({ taskId, currentUser, onBack, thumbUrlFor, canDelete, onDeleted, docked = false, onChanged }) {
+function TaskDetail({ taskId, currentUser, onBack, thumbUrlFor, canDelete, onDeleted, docked = false, onChanged, onEdit }) {
   const navigate = useNavigate();
   const [openingLead, setOpeningLead] = useState(false);
   const [task, setTask] = useState(null);
@@ -338,6 +338,9 @@ function TaskDetail({ taskId, currentUser, onBack, thumbUrlFor, canDelete, onDel
             )}
             {isReviewer && task.status === 'Rejected' && (
               <button type="button" className="tm-btn" onClick={() => doTransition('reopen')}>↺ Reopen</button>
+            )}
+            {onEdit && isReviewer && !['Completed', 'Cancelled'].includes(task.status) && (
+              <button type="button" className="tm-btn" onClick={() => onEdit(task)}>✎ Edit Task</button>
             )}
             {canDelete && (
               <button type="button" className="tm-btn tm-btn-danger-soft" disabled={deleting} onClick={doDelete}>

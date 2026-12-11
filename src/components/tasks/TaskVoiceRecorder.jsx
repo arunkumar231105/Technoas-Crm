@@ -82,6 +82,13 @@ function TaskVoiceRecorder({ value, onChange, lang = 'en-US' }) {
 
   const start = async () => {
     setError(null);
+    // Browser mic SIRF mehfooz safhe par deta hai. http://IP:port par
+    // mediaDevices maujood hi nahi hota — us ko "browser support nahi karta"
+    // kehna ghalat samt hai, aadmi browser badalta rehta hai.
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setError('Recording needs a secure page. Open the CRM at https://lms.decoinkssuite.com instead of the IP:port address.');
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       setError('Recording is not supported in this browser');
       return;

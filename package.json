@@ -13,6 +13,7 @@
     "dev:all": "concurrently \"npm run server\" \"npm run dev\""
   },
   "dependencies": {
+    "@telnyx/webrtc": "2.27.10",
     "country-state-city": "^3.2.1",
     "html2canvas": "^1.4.1",
     "jspdf": "^2.5.2",

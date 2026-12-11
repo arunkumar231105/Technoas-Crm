@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, getToken } from '../lib/api.js'
 import { useToast } from './ToastContext.jsx'
+import InstantRepliesBoard from './InstantRepliesBoard.jsx'
 
 /**
  * Instant Replies ka poora management — topics banana/rename/hataana, replies
  * add/edit/delete, drag se reorder, aur purani chats se suggestions.
+ *
+ * Do nazarein hain. "Replies" wo purani fehrist hai jahan matn likha aur badla
+ * jata hai. "Categories" naya board hai: group (Common / DTF Transfers / Custom
+ * Apparel …) aur un ke andar sub-categories, sab ghaseet kar. Lambi fehrist
+ * aur tarteeb ek hi screen par ek doosre ko dhakka dete the, is liye alag.
  *
  * Yeh Settings me rehta hai. AI Supervisor ka panel in replies ko sirf topic ke
  * hisaab se dikhata hai aur bhejta hai — wahan se editing hata di gayi hai, taaki
@@ -57,6 +63,7 @@ export default function InstantRepliesManager() {
   const toast = useToast()
   const [replies, setReplies] = useState([])
   const [loading, setLoading] = useState(true)
+  const [view, setView] = useState('replies')   // 'replies' | 'board'
   const [topic, setTopic] = useState(ALL)
   const [adding, setAdding] = useState(false)
   const [newText, setNewText] = useState('')
@@ -72,19 +79,18 @@ export default function InstantRepliesManager() {
   const [sugBusy, setSugBusy] = useState(false)
   const dragId = useRef(null)
 
-  useEffect(() => {
-    (async () => {
-      try {
-        let r = await api.get('/api/quick-replies')
-        if (!r.replies || !r.replies.length) {
-          const s = await api.post('/api/quick-replies/seed', {})
-          r = { replies: s.replies || [] }
-        }
-        setReplies(r.replies || [])
-      } catch (e) { toast('Could not load instant replies: ' + e.message, 'error') }
-      finally { setLoading(false) }
-    })()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const reload = async () => {
+    try {
+      let r = await api.get('/api/quick-replies')
+      if (!r.replies || !r.replies.length) {
+        const s = await api.post('/api/quick-replies/seed', {})
+        r = { replies: s.replies || [] }
+      }
+      setReplies(r.replies || [])
+    } catch (e) { toast('Could not load instant replies: ' + e.message, 'error') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { reload() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const topics = []
   replies.forEach((q) => { const t = q.category || ''; if (!topics.includes(t)) topics.push(t) })
@@ -187,6 +193,26 @@ export default function InstantRepliesManager() {
     const next = replies.map((r) => r.id === q.id ? { ...r, category: cat || null } : r)
     setReplies(next); persistOrder(next)
   }
+  // Naql asal ke foran baad aa kar baithti hai aur seedha editor me khul jati
+  // hai — naql banane ki wajah aksar yahi hoti hai ke us me kuch badalna hai.
+  // Picture bhi saath aati hai; wo server ke andar copy hoti hai, dobara upload
+  // nahi hoti.
+  const duplicate = async (q) => {
+    try {
+      const r = await api.post(`/api/quick-replies/${q.id}/duplicate`, {})
+      setReplies((x) => { const n = x.slice(); n.splice(x.findIndex((z) => z.id === q.id) + 1, 0, r); return n })
+      startEdit(r)
+      toast('Copy made — change it here, or drag it into another sub-category on the Categories board', 'success')
+    } catch (e) { toast(e.message, 'error') }
+  }
+  // Board se: naql doosri sub-category me, asal jahan hai wahin.
+  const duplicateTo = async (id, cat) => {
+    try {
+      const r = await api.post(`/api/quick-replies/${id}/duplicate`, { category: cat })
+      setReplies((x) => [...x, r])
+      toast(`Copied into "${cat}" — the original stayed where it was`, 'success')
+    } catch (e) { toast(e.message, 'error') }
+  }
   const suggest = async () => {
     setSugBusy(true)
     try { const r = await api.post('/api/quick-replies/suggest', { limit: 15 }); setSugs(r.suggestions || []) }
@@ -209,8 +235,35 @@ export default function InstantRepliesManager() {
     </button>
   )
 
+  // Do nazaron ke beech ka switch — dono jagah ek jaisa, taake pata rahe ke
+  // doosri nazar maujood hai.
+  const ViewSwitch = (
+    <div className="flex w-fit rounded-lg bg-slate-100 p-0.5">
+      {[['replies', 'Replies'], ['board', 'Categories']].map(([k, label]) => (
+        <button key={k} onClick={() => setView(k)}
+          className={`rounded-md px-3 py-1 text-[11px] font-bold transition ${view === k ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+
+  if (view === 'board') {
+    return (
+      <div className="space-y-3">
+        {ViewSwitch}
+        <InstantRepliesBoard
+          replies={replies}
+          onMoveReply={(id, cat) => { const q = replies.find((r) => r.id === id); if (q) moveTo(q, cat) }}
+          onDuplicateReply={duplicateTo}
+          onReload={reload} />
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-3">
+      {ViewSwitch}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="text-xs text-slate-500">
           The canned replies your agents send from the AI Supervisor panel. Group them by topic,
@@ -324,6 +377,8 @@ export default function InstantRepliesManager() {
                   <div className="mt-2 flex flex-wrap items-center gap-2 pl-6">
                     <button onClick={() => startEdit(q)}
                       className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">Edit</button>
+                    <button onClick={() => duplicate(q)} title="Make a copy of this reply — picture and link come along"
+                      className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">⧉ Duplicate</button>
                     <select value={q.category || ''} onChange={(e) => moveTo(q, e.target.value)}
                       title="Move to a topic"
                       className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 outline-none focus:border-brand-500">

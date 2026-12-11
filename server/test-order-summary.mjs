@@ -12,7 +12,7 @@
 import fs from 'node:fs'
 import pg from 'pg'
 import { chatJSON } from './ai.js'
-import { ORDER_SUMMARY_SYSTEM } from './order-summary-prompt.js'
+import { ORDER_SUMMARY_SYSTEM, OS_TO_QUOTE_SYSTEM } from './order-summary-prompt.js'
 
 const N_CONVS = Number(process.env.N_CONVS || 3)
 // LLM ka jawab cache karo: fix verify karne ke liye test dobara chalana free rahe,
@@ -32,12 +32,8 @@ const ok = (name, good, detail = '') => {
 }
 const note = (name, detail) => { warn++; console.log('   WARN  ' + name + (detail ? '  - ' + detail : '')) }
 
-// OS_TO_QUOTE_SYSTEM index.js ke andar const hai, export nahi — wahin se nikal lo,
-// taaki test wahi prompt kare jo live endpoint karta hai.
-const idx = fs.readFileSync('/app/index.js', 'utf8')
-const A = idx.indexOf('const OS_TO_QUOTE_SYSTEM = `')
-const B = idx.indexOf("app.post('/api/leads/order-summary/:id/to-quote'")
-const OS_TO_QUOTE_SYSTEM = idx.slice(A + 'const OS_TO_QUOTE_SYSTEM = `'.length, idx.lastIndexOf('`', B))
+// OS_TO_QUOTE_SYSTEM ab order-summary-prompt.js se export hota hai (24 Nov 2026) — wahi default
+// jo live endpoint chalata hai jab Settings me apna prompt na ho.
 
 // printshop.js ka prefillFromBundle — overlay ki kaunsi keys wo asal me padhta hai.
 const ps = fs.readFileSync('/app/printshop.js', 'utf8')
@@ -46,7 +42,7 @@ const prefillReads = (key) => new RegExp('\\b' + key + '\\b').test(pf)
 
 console.log('\n=== step 0: prompts load ===')
 ok('ORDER_SUMMARY_SYSTEM loaded', ORDER_SUMMARY_SYSTEM.length > 2000, ORDER_SUMMARY_SYSTEM.length + ' chars')
-ok('OS_TO_QUOTE_SYSTEM extracted', OS_TO_QUOTE_SYSTEM.length > 2000 && OS_TO_QUOTE_SYSTEM.includes('line_items'),
+ok('OS_TO_QUOTE_SYSTEM loaded', OS_TO_QUOTE_SYSTEM.length > 2000 && OS_TO_QUOTE_SYSTEM.includes('line_items'),
   OS_TO_QUOTE_SYSTEM.length + ' chars')
 ok('prefillFromBundle found', pf.length > 500, pf.length + ' chars')
 

@@ -37,16 +37,26 @@ export const taskApi = {
   // me jate hain aur Activity me bhi darj hote hain — wahi raasta jo app khud
   // istemal karta hai, is liye wahan bhi foran nazar aate hain.
   updateNotes: (id, body) => api.patch(`/api/tm/tasks/${id}/notes`, body),
+  // Alerts monitor: "maine ye dekh liya". Task ke metadata me likha jata hai,
+  // is liye wahi nishan Task Management aur PrintShop me bhi nazar aata hai.
+  acknowledge: (id, ack) => api.post(`/api/tm/tasks/${id}/acknowledge`, { ack }),
   // Recordings — task banne ke BAAD lagayi gayi awazein (create wali voice note alag hai).
   addRecording: (id, body) => api.post(`/api/tm/tasks/${id}/voice-notes`, body),
   deleteRecording: (id, noteId) => api.del(`/api/tm/tasks/${id}/voice-notes/${noteId}`),
   toggleChecklist: (taskId, itemId, isCompleted) =>
     api.patch(`/api/tm/tasks/${taskId}/checklist/${itemId}`, { isCompleted }),
+  // Vault ki files task ke saath. File ki naql nahi jati — sirf vault ka asset
+  // id, naam aur ek chhoti tasveer (dekho lib/vaultArtwork.js). Task banate waqt
+  // ye create ke payload me bhi ja sakti hain; ye raasta baad me jorne ke liye.
+  addArtworks: (id, artworks) => api.post(`/api/tm/tasks/${id}/artworks`, { artworks }),
+  removeArtwork: (id, artworkId) => api.del(`/api/tm/tasks/${id}/artworks/${artworkId}`),
   uploadFile: (id, body) => api.post(`/api/tm/tasks/${id}/files`, body),
   getFile: (id, fileId) => api.get(`/api/tm/tasks/${id}/files/${fileId}`),
   deleteFile: (id, fileId) => api.del(`/api/tm/tasks/${id}/files/${fileId}`),
   remind: (id) => api.post(`/api/tm/tasks/${id}/remind`, {}),
   deleteTask: (id, reason) => api.del('/api/tm/tasks/' + id, { reason }),
+  // Task ki tafseel badlo (title, hidayat, order/ref, customer, priority, due, normal time).
+  updateTask: (id, body) => api.patch('/api/tm/tasks/' + id, body),
   assignableUsers: () => api.get('/api/tm/users?assignable=1'),
   transcribe: (audioData) => api.post('/api/tm/transcribe', { audioData }),
 

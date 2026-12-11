@@ -18,9 +18,13 @@
 // yahan lad chuki rows par.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { taskApi, initials } from '../../lib/taskApi.js';
+import { toTaskArtworks } from '../../lib/vaultArtwork.js';
 import TaskCreatePanel from './TaskCreatePanel.jsx';
 import TaskDetail from './TaskDetail.jsx';
+import TaskEditPanel, { confirmDeleteTask } from './TaskEditPanel.jsx';
 import TaskGrid from './TaskGrid.jsx';
+import AlertsMonitor from './AlertsMonitor.jsx';
+import DesignerTasks from './DesignerTasks.jsx';
 import { taskCategory, slaStatus, CATEGORIES as TASK_CATEGORIES } from '../../lib/taskMeta.js';
 import '../../styles/task-manager.css';
 
@@ -113,7 +117,9 @@ function Field({ label, children }) {
   );
 }
 
-function TaskManager() {
+// `pendingArtworks` — Vault se "Send to Task Management" par bheji gayi files.
+// Aate hi New Task ka khana khulta hai, files pehle se lagi hui.
+function TaskManager({ pendingArtworks, onPendingArtworksHandled }) {
   const [user, setUser] = useState(null);
   const [tmWeb, setTmWeb] = useState('');
   const [booting, setBooting] = useState(true);
@@ -130,10 +136,35 @@ function TaskManager() {
   const [page, setPage] = useState(1);
   const set = (k) => (v) => { setF((x) => ({ ...x, [k]: v })); setPage(1); };
 
+  // Do nazarein. "Tasks" = poori fehrist (jo karna hai). "Alerts" = wahi tasks
+  // waqt ke aaine me (kis par waqt guzar raha hai, aur kis ne dekha hai). Ek hi
+  // data, do sawal — is liye ek hi screen ke andar, alag page par nahi.
+  const [view, setView] = useState('tasks');
   const [openTaskId, setOpenTaskId] = useState(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [draftArtworks, setDraftArtworks] = useState([]);
   const [notice, setNotice] = useState('');
   const now = useNow();
+
+  // Vault ki chuni hui files: har ek ki chhoti tasveer laao, phir New Task ka
+  // khana un ke saath khol do. Tasveer na bane to bhi file lag jaati hai —
+  // naam aur asset id usay utha lete hain.
+  useEffect(() => {
+    if (!pendingArtworks?.length || !user) return undefined;
+    let alive = true;
+    setNotice(`Preparing ${pendingArtworks.length} file${pendingArtworks.length > 1 ? 's' : ''} from the Vault…`);
+    toTaskArtworks(pendingArtworks)
+      .then((payloads) => {
+        if (!alive) return;
+        setDraftArtworks(payloads);
+        setCreateOpen(true);
+        setOpenTaskId(null);
+        setNotice('');
+      })
+      .catch((e) => { if (alive) setNotice(e.message || 'Artwork could not be prepared'); })
+      .finally(() => { if (alive) onPendingArtworksHandled?.(); });
+    return () => { alive = false; };
+  }, [pendingArtworks, user, onPendingArtworksHandled]);
 
   useEffect(() => {
     let alive = true;
@@ -150,6 +181,18 @@ function TaskManager() {
   }, [q]);
 
   const isAdmin = user?.role === 'ADMIN';
+  // ✎ / 🗑 har row par (owner, 16 Nov 2026).
+  const [editingTask, setEditingTask] = useState(null);
+  const [detailKey, setDetailKey] = useState(0);
+  const deleteRow = async (t) => {
+    try {
+      const r = await confirmDeleteTask(t);
+      if (!r) return;
+      if (openTaskId === t.id) setOpenTaskId(null);
+      say(`${r.taskNo || t.taskNo} deleted.`);
+      loadList();
+    } catch (e) { say(e.message || 'Could not delete the task'); }
+  };
   const canCreate = user?.role === 'SALES' || isAdmin;
   const from = rangeStart(f.range);
 
@@ -157,17 +200,21 @@ function TaskManager() {
     if (!user) return;
     setListLoading(true);
     try {
-      const [list, statPayload] = await Promise.all([
-        taskApi.tasks({
-          scope: isAdmin ? 'all' : 'mine',
-          limit: 500,
-          ...(f.status !== 'All' ? { status: f.status } : {}),
-          ...(debouncedQ ? { q: debouncedQ } : {}),
-          ...(from ? { from: from.toISOString() } : {}),
-        }),
+      const params = {
+        limit: 500,
+        ...(f.status !== 'All' ? { status: f.status } : {}),
+        ...(debouncedQ ? { q: debouncedQ } : {}),
+        ...(from ? { from: from.toISOString() } : {}),
+      };
+      // 1 Dec 2026: agent ne jo task designer ko diya (Artwork Tasks), wo bhi uski list me —
+      // 'mine' sirf apne upar wale deta hai, 'delegated' apne banaye hue doosron ke liye.
+      const [list, statPayload, delegated] = await Promise.all([
+        taskApi.tasks({ scope: isAdmin ? 'all' : 'mine', ...params }),
         taskApi.stats().catch(() => null),
+        isAdmin ? Promise.resolve(null) : taskApi.tasks({ scope: 'delegated', ...params }).catch(() => null),
       ]);
-      setTasks(list.tasks || []);
+      const seen = new Set();
+      setTasks([...(list.tasks || []), ...(delegated?.tasks || [])].filter((t) => (seen.has(t.id) ? false : seen.add(t.id))));
       if (statPayload) setStats(statPayload.stats);
       setListError(null);
     } catch (e) {
@@ -237,6 +284,9 @@ function TaskManager() {
     );
   }
 
+  // Owner 3 Dec 2026: designer ko aam grid nahi, Design Studio wala apna portal.
+  if (user?.role === 'DESIGNER') return <DesignerTasks user={user} />;
+
   return (
     <div className="tm-page">
       <header className="tm-header">
@@ -264,8 +314,21 @@ function TaskManager() {
 
       {notice && <div className="tm-alert">{notice}</div>}
 
+      <div className="tma-tabs tma-tabs-top">
+        {[['tasks', 'Tasks'], ['alerts', 'Alerts & SLA Monitor']].map(([k, label]) => (
+          <button key={k} type="button" onClick={() => setView(k)}
+            className={'tma-tab' + (view === k ? ' is-on' : '')}>{label}</button>
+        ))}
+      </div>
+
       <div className="tm-layout">
         <div className="tm-main">
+          {view === 'alerts' ? (
+            // Task detail wahi dayein wali panel me khulti hai jo fehrist ke
+            // liye khulti hai — monitor se khuli task bhi usi jagah, taake
+            // dekhne aur karne ke beech screen na badle.
+            <AlertsMonitor user={user} onOpenTask={setOpenTaskId} />
+          ) : (<>
           <div className="tm-stats">
             {STAT_CARDS.map((c) => {
               const value = stats?.[c.key] ?? 0;
@@ -354,7 +417,8 @@ function TaskManager() {
               </div>
             ) : (
               <>
-                <TaskGrid tasks={pageRows} now={now} selectedId={openTaskId} onOpen={setOpenTaskId} />
+                <TaskGrid tasks={pageRows} now={now} selectedId={openTaskId} onOpen={setOpenTaskId} currentUser={user} onEdit={setEditingTask} onDelete={deleteRow}
+                  onQa={(t, ev) => { say(`${t.taskNo} ${ev === 'approve' ? 'approved' : 'rejected'}.`); loadList(); setDetailKey((k) => k + 1); }} onQaError={say} />
                 <div className="tm-table-foot">
                   <span>
                     Showing {(current - 1) * PAGE_SIZE + 1} to {Math.min(current * PAGE_SIZE, rows.length)} of {rows.length} tasks
@@ -365,12 +429,13 @@ function TaskManager() {
               </>
             )}
           </section>
+          </>)}
         </div>
 
         {openTaskId && (
           <aside className="tm-aside">
             <TaskDetail
-              key={openTaskId}
+              key={`${openTaskId}-${detailKey}`}
               taskId={openTaskId}
               currentUser={user}
               docked
@@ -378,16 +443,30 @@ function TaskManager() {
               canDelete={isAdmin}
               onChanged={loadList}
               onDeleted={(taskNo) => { setOpenTaskId(null); say(`${taskNo} deleted.`); loadList(); }}
+              onEdit={setEditingTask}
             />
           </aside>
         )}
       </div>
 
+      {editingTask && (
+        <TaskEditPanel
+          task={editingTask}
+          onClose={() => setEditingTask(null)}
+          onSaved={(t) => { say(`${t?.taskNo || editingTask.taskNo} saved.`); loadList(); setDetailKey((k) => k + 1); }}
+        />
+      )}
+
       <TaskCreatePanel
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => { setCreateOpen(false); setDraftArtworks([]); }}
+        artworks={draftArtworks}
+        onRemoveArtwork={(assetId) => setDraftArtworks((list) => list.filter((a) => a.assetId !== assetId))}
         onCreated={(task) => {
-          say(`${task.taskNo} created and assigned to ${task.assignedUser?.name || 'the assignee'}.`);
+          const n = draftArtworks.length;
+          say(`${task.taskNo} created and assigned to ${task.assignedUser?.name || 'the assignee'}.`
+            + (n ? ` ${n} artwork${n > 1 ? 's' : ''} attached from the Vault.` : ''));
+          setDraftArtworks([]);
           loadList();
         }}
       />

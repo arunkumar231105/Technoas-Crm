@@ -60,14 +60,66 @@ export async function cwEnsureTable() {
   tableReady = true
 }
 
+// Hamare bheje messages ka Meta status — Chatwoot ise Meta ki delivery/read khabar se
+// bharta hai: 'sent' | 'delivered' | 'read' | 'failed'. Chatwoot ka source_id wahi Meta
+// mid hai jo CRM message par `mid` ban kar rakha hai, isliye wahi chaabi hai.
+// Endpoint sirf aakhri ~20 messages deta hai; "read" hamesha pichle sab ko bhi dhakta
+// hai, to aakhri safha kaafi hai.
+export async function cwOutgoingStatuses(conversationId) {
+  if (!conversationId) return new Map()
+  const j = await cwApi(`/conversations/${conversationId}/messages`)
+  const out = new Map()
+  for (const m of j?.payload || []) {
+    if (m.message_type !== 1 || !m.source_id || !m.status) continue
+    out.set(String(m.source_id), String(m.status))
+  }
+  return out
+}
+
 // PSID -> sabse recent Chatwoot conversation id (send routing ke liye)
-export async function cwConvForPsid(psid) {
+export async function cwConvForPsid(psid, { live = false } = {}) {
   if (!psid) return null
   await cwEnsureTable()
   const r = await pool.query(
     `SELECT chatwoot_conversation_id FROM public.chatwoot_conv_contact
       WHERE psid = $1 ORDER BY last_activity DESC NULLS LAST LIMIT 1`, [String(psid)])
-  return r.rows[0]?.chatwoot_conversation_id || null
+  if (r.rows[0]?.chatwoot_conversation_id) return r.rows[0].chatwoot_conversation_id
+  return live ? cwLookupConvForPsid(psid) : null
+}
+
+// Jab local table me mapping na ho — yani jab customer abhi-abhi pehli baar likhe.
+//
+// Mapping reconcile banata hai, jo waqfe se chalta hai, isliye ek naye customer ke
+// liye ek chhoti khirki rehti hai jab CRM usay Chatwoot me dhoondh nahi pata. Us
+// khirki me agent ka jawab Meta par gir jata tha, jahan se wo waapas nahi aa sakta:
+// hamara Meta app abhi review me hai, aur wo sirf app ke apne logon ko likh sakta
+// hai. Agent ko error milta tha "customer ko pehle likhna hoga" — jab ke customer
+// ne abhi ek minute pehle likha hi tha.
+//
+// Chatwoot ke paas wo conversation us waqt maujood hoti hai; bas hamari table me
+// nahi hoti. To reconcile ka intezar karne ke bajaye seedha poochh lo. Sirf pehla
+// safha: naya customer sab se upar hota hai.
+async function cwLookupConvForPsid(psid) {
+  try {
+    const j = await cwApi('/conversations?status=all&sort_by=last_activity_at&page=1')
+    for (const c of (j?.data?.payload || j?.payload || [])) {
+      const contactId = c.meta?.sender?.id
+      if (!contactId) continue
+      const cj = await cwApi(`/contacts/${contactId}`)
+      const p = cj?.payload || cj
+      const sourceId = p?.contact_inboxes?.find((ci) => String(ci.inbox?.id) === String(c.inbox_id))?.source_id
+        || p?.contact_inboxes?.[0]?.source_id || null
+      if (String(sourceId || '') !== String(psid)) continue
+      // Mil gayi — yaad rakh lo taaki agli baar dobara na dhoondhna pade.
+      await pool.query(
+        `INSERT INTO public.chatwoot_conv_contact (chatwoot_conversation_id, psid, inbox_id, last_activity, updated_at)
+         VALUES ($1,$2,$3,$4, now())
+         ON CONFLICT (chatwoot_conversation_id) DO UPDATE SET psid=EXCLUDED.psid, last_activity=EXCLUDED.last_activity, updated_at=now()`,
+        [c.id, String(psid), c.inbox_id, c.last_activity_at || null]).catch(() => {})
+      return c.id
+    }
+  } catch { /* Chatwoot na mile to bhejne wala apna faisla khud karega */ }
+  return null
 }
 
 // Chatwoot do jagah alag time deta hai: webhook = ISO/ms string, API = unix SECONDS.
@@ -225,6 +277,51 @@ export async function cwInstagramConversations({ limit = 500 } = {}) {
   return r.rows
 }
 
+// ---- WhatsApp: Chatwoot ka WhatsApp inbox (Channel::Whatsapp) -> CRM wa:<phone> convs ----
+// Owner 28 Nov 2026: WhatsApp Chatwoot par jod diya. Pehchan inbox ki channel_type se
+// (Chatwoot /inboxes), aur WhatsApp ke Meta id 'wamid.' se shuru hote hain. Customer ka
+// number contact_inbox.source_id hai — wahi reply ka pata (cwSendToPsid). Mapping table
+// reconcile se pehle khali ho sakti hai, isliye webhook ke payload se bhi le lete hain
+// aur mapping khud bhar dete hain taaki jawab foran ja sake.
+let waInboxIds = null, waInboxAt = 0
+async function cwWhatsappInboxIds() {
+  if (waInboxIds && Date.now() - waInboxAt < 30 * 60 * 1000) return waInboxIds
+  try {
+    const j = await cwApi('/inboxes')
+    waInboxIds = (j?.payload || []).filter((i) => /whatsapp/i.test(String(i.channel_type || ''))).map((i) => String(i.id))
+    waInboxAt = Date.now()
+  } catch { waInboxIds = waInboxIds || [] }
+  return waInboxIds
+}
+export async function cwWhatsappConversations({ limit = 1000 } = {}) {
+  if (!cwEnabled()) return []
+  await cwEnsureTable()
+  const ids = await cwWhatsappInboxIds()
+  const r = await pool.query(
+    `SELECT s.chatwoot_conversation_id AS cwid,
+            COALESCE(cc.psid, max(s.raw_payload->'conversation'->'contact_inbox'->>'source_id')) AS phone,
+            cc.psid IS NULL AS unmapped, max(s.chatwoot_inbox_id) AS inbox_id,
+            max(s.raw_payload->'conversation'->'meta'->'sender'->>'name') AS name,
+            json_agg(json_build_object(
+              'mid', s.chatwoot_message_id, 'dir', s.direction,
+              'text', s.content, 'atts', s.attachments, 'ts', s.chatwoot_created_at
+            ) ORDER BY s.chatwoot_created_at) AS messages
+       FROM public.chatwoot_shadow_messages s
+       LEFT JOIN public.chatwoot_conv_contact cc ON cc.chatwoot_conversation_id = s.chatwoot_conversation_id
+      WHERE s.source_id LIKE 'wamid.%' OR s.chatwoot_inbox_id::text = ANY($2::text[])
+      GROUP BY s.chatwoot_conversation_id, cc.psid
+      LIMIT $1`, [limit, ids])
+  for (const c of r.rows) {
+    if (c.unmapped && c.phone) {
+      await pool.query(
+        `INSERT INTO public.chatwoot_conv_contact (chatwoot_conversation_id, psid, inbox_id, updated_at)
+         VALUES ($1,$2,$3, now()) ON CONFLICT (chatwoot_conversation_id) DO NOTHING`,
+        [c.cwid, String(c.phone), c.inbox_id]).catch(() => {})
+    }
+  }
+  return r.rows
+}
+
 // ---- Customer DP (profile pic): Chatwoot ke paas avatars hain (sender.thumbnail) ----
 // CRM ka Meta app DP fetch nahi kar sakta (permission); Chatwoot ke paas access hai. Har psid
 // ka latest avatar do — CRM conv (fb:/ig:<psid>) par avatar_url set karne ke liye.
@@ -238,6 +335,28 @@ export async function cwContactAvatars({ limit = 3000 } = {}) {
        JOIN public.chatwoot_conv_contact cc ON cc.chatwoot_conversation_id = s.chatwoot_conversation_id
       WHERE s.raw_payload->'sender'->>'thumbnail' IS NOT NULL
         AND s.raw_payload->'sender'->>'thumbnail' <> ''
+      ORDER BY cc.psid, s.chatwoot_created_at DESC
+      LIMIT $1`, [limit])
+  return r.rows
+}
+
+// ---- Customer ka asli naam: Chatwoot ke paas hai, hamare Meta app ke paas nahi ----
+// Meta ka /{psid} profile call har PSID par 100/33 (permission) deta hai, is liye naya
+// conversation kabhi "Messenger user" ban jata hai. Chatwoot har message ke saath asli
+// naam bhejta hai — wahi yahan se milta hai, har psid ka sab se naya.
+//
+// Naam `conversation.meta.sender` se lete hain, message ke apne `sender` se nahi:
+// outgoing message par sender hamara apna Page hota hai ("Info"), customer nahi.
+export async function cwContactNames({ limit = 3000 } = {}) {
+  if (!cwEnabled()) return []
+  await cwEnsureTable()
+  const r = await pool.query(
+    `SELECT DISTINCT ON (cc.psid) cc.psid AS psid,
+            s.raw_payload->'conversation'->'meta'->'sender'->>'name' AS name
+       FROM public.chatwoot_shadow_messages s
+       JOIN public.chatwoot_conv_contact cc ON cc.chatwoot_conversation_id = s.chatwoot_conversation_id
+      WHERE s.raw_payload->'conversation'->'meta'->'sender'->>'name' IS NOT NULL
+        AND s.raw_payload->'conversation'->'meta'->'sender'->>'name' <> ''
       ORDER BY cc.psid, s.chatwoot_created_at DESC
       LIMIT $1`, [limit])
   return r.rows
@@ -275,6 +394,15 @@ export async function cwSendFile(conversationId, { buffer, fileName, mimeType, c
   return j
 }
 
+// Bheje hue message par Meta ka apna id. Chatwoot ise `source_id` me likhta hai jab Meta
+// message qubool kar leta hai — thoda der se, is liye bulane wala thodi der baad puchta hai.
+export async function cwSourceIdFor(conversationId, messageId) {
+  if (!conversationId || !messageId) return null
+  const j = await cwApi(`/conversations/${conversationId}/messages`)
+  const m = (j?.payload || []).find((x) => String(x.id) === String(messageId))
+  return m?.source_id ? String(m.source_id) : null
+}
+
 // PSID se file bhejo — conversation khud resolve karta hai.
 export async function cwSendFileToPsid(psid, file) {
   const convId = await cwConvForPsid(psid)
@@ -286,7 +414,7 @@ export async function cwSendFileToPsid(psid, file) {
 // PSID (Facebook user id) se Chatwoot par bhejo — conversation khud resolve karta hai.
 // Send routing (index.js) isi ko call karta hai jab transport='chatwoot' ho.
 export async function cwSendToPsid(psid, content) {
-  const convId = await cwConvForPsid(psid)
+  const convId = await cwConvForPsid(psid, { live: true })
   if (!convId) { const e = new Error(`Chatwoot conversation nahi mili (psid ${psid}) — reconcile abhi map nahi kar paya`); e.status = 404; throw e }
   const r = await cwSendMessage(convId, content)
   return { ...r, chatwoot_conversation_id: convId }

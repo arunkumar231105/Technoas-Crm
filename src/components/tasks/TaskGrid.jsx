@@ -10,6 +10,8 @@ import {
   taskMeta, taskCategory, elapsedMs, slaStatus,
   fmtDuration, fmtMinutes, fmtDay, fmtOfDay,
 } from '../../lib/taskMeta.js';
+import { canEditTask } from './TaskEditPanel.jsx';
+import QaToggle from './QaToggle.jsx';
 
 // "TASK-2026-00128" → do chhoti lakeerein, teen tooti hui lakeeron ke bajaye.
 function TaskNo({ value }) {
@@ -25,7 +27,7 @@ function TaskNo({ value }) {
 
 const dash = <span className="tm-dash">—</span>;
 
-export default function TaskGrid({ tasks, now, selectedId, onOpen }) {
+export default function TaskGrid({ tasks, now, selectedId, onOpen, currentUser, onEdit, onDelete, onQa, onQaError }) {
   return (
     <div className="tm-table-wrap">
       <table className="tm-table tm-grid">
@@ -44,6 +46,7 @@ export default function TaskGrid({ tasks, now, selectedId, onOpen }) {
             <th>Normal Time</th>
             <th>SLA Status</th>
             <th>Task Status</th>
+            <th>QA</th>
             <th className="tm-center">Action</th>
           </tr>
         </thead>
@@ -75,7 +78,8 @@ export default function TaskGrid({ tasks, now, selectedId, onOpen }) {
                 <td className="tm-nowrap">{fmtMinutes(t.estimatedMinutes)}</td>
                 <td><SlaChip status={slaStatus(t, now)} /></td>
                 <td><StatusBadge status={t.status} /></td>
-                <td className="tm-center">
+                <td className="tm-nowrap"><QaToggle task={t} user={currentUser} onDone={(ev) => onQa?.(t, ev)} onError={onQaError} /></td>
+                <td className="tm-center tm-nowrap">
                   <button
                     type="button"
                     className={`tm-btn tm-btn-xs ${selected ? 'tm-btn-primary' : 'tm-btn-open'}`}
@@ -83,6 +87,15 @@ export default function TaskGrid({ tasks, now, selectedId, onOpen }) {
                   >
                     Open
                   </button>
+                  {/* Badalna: admin ya banane wala, jab tak task khula hai. Mitana: sirf admin. */}
+                  {onEdit && canEditTask(t, currentUser) && (
+                    <button type="button" className="tm-icon-btn tm-row-act" title="Edit task" aria-label={`Edit ${t.taskNo}`}
+                      onClick={(e) => { e.stopPropagation(); onEdit(t); }}>✎</button>
+                  )}
+                  {onDelete && currentUser?.role === 'ADMIN' && (
+                    <button type="button" className="tm-icon-btn tm-row-act tm-row-del" title="Delete task" aria-label={`Delete ${t.taskNo}`}
+                      onClick={(e) => { e.stopPropagation(); onDelete(t); }}>🗑</button>
+                  )}
                 </td>
               </tr>
             );

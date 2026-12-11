@@ -29,6 +29,15 @@ const ROW_TABLES = ['users', 'customers', 'leads', 'conversations', 'messages',
   'notes', 'orders', 'payments', 'receipts', 'artworks', 'webhook_events', 'ai_chats']
 
 // logical table -> app schema table (only these are normalized; rest stay in public.*)
+// ms / seconds number → ISO string; text values untouched; empty → null.
+const asDbTs = (v) => {
+  if (v == null || v === '') return null
+  if (typeof v === 'number' || /^\d{10,13}$/.test(String(v).trim())) {
+    const n = Number(v); const d = new Date(n < 1e12 ? n * 1000 : n)
+    return Number.isNaN(d.getTime()) ? null : d.toISOString()
+  }
+  return v
+}
 const APP_NAME = { users: 'agents', customers: 'customers', leads: 'leads', conversations: 'conversations', messages: 'messages', notes: 'notes', orders: 'orders', payments: 'payments', artworks: 'artwork', ai_chats: 'ai_chats' }
 const PUBLIC_ONLY = new Set(['receipts', 'webhook_events'])
 const loc = (t) => (USE_APP && APP_NAME[t] && !PUBLIC_ONLY.has(t))
@@ -64,8 +73,11 @@ const APP_MAP = {
     source_campaign: d.source_campaign || null,
     instagram_id: d.instagram_id || null,
     facebook_id: d.facebook_id || null,
-    last_contact_at: d.last_contact_at || null,
-    next_followup_date: d.next_followup_date || null,
+    // Kuch raaste in me milli-second number rakhte the (1795051179000) — Postgres ka date/time
+    // column use rad karta aur POORI lead ki row save hone se reh jati (20 Nov 2026). Number ho
+    // to ISO tareekh; baqi (text) jaisa tha waisa.
+    last_contact_at: asDbTs(d.last_contact_at),
+    next_followup_date: asDbTs(d.next_followup_date),
   }), fk: (d) => ({ customer_id: ['customers', d.conversation_id ? `cust:${d.conversation_id}` : null], conversation_id: ['conversations', d.conversation_id], customer_name: ['customers', d.conversation_id ? `cust:${d.conversation_id}` : null], conversation_primary_id: ['conversations', d.conversation_id] }) },
   orders:        { scalar: (d) => ({ order_number: d.order_no || null, products: d.products || null, items_count: Number(d.items) || 0, total_amount: Number(d.total) || 0, order_status: (d.status || 'pending').toLowerCase(), payment_status: d.status === 'Paid' ? 'paid' : 'pending' }), fk: (d) => ({ customer_id: ['customers', d.conversation_id ? `cust:${d.conversation_id}` : null], conversation_id: ['conversations', d.conversation_id] }) },
   payments:      { scalar: (d) => ({ invoice_number: d.invoice_no || null, amount: Number(d.amount) || 0, method: d.method || null, status: (d.status || 'completed').toLowerCase() }) },

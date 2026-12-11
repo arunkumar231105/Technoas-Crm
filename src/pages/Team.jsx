@@ -20,6 +20,23 @@ export default function Team() {
   const [showAdd, setShowAdd] = useState(false)
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'agent' })
   const [busy, setBusy] = useState(false)
+  // Set password window: purana password kabhi dikhaya nahi jata (sirf hash hai), sirf naya rakha jata hai.
+  const [pwUser, setPwUser] = useState(null)
+  const [pw, setPw] = useState({ next: '', confirm: '', show: false })
+  const [pwBusy, setPwBusy] = useState(false)
+  const openPw = (u) => { setPw({ next: '', confirm: '', show: false }); setPwUser(u) }
+  const savePw = async (e) => {
+    e.preventDefault()
+    if (pw.next.length < 6) { toast('Password must be at least 6 characters', 'error'); return }
+    if (pw.next !== pw.confirm) { toast('Passwords do not match', 'error'); return }
+    setPwBusy(true)
+    try {
+      await api.patch(`/api/users/${pwUser.id}`, { password: pw.next })
+      toast(`Password changed for ${pwUser.name}`, 'success')
+      setPwUser(null); setPw({ next: '', confirm: '', show: false })
+    } catch (ex) { toast(ex.message || 'Could not change password', 'error') }
+    finally { setPwBusy(false) }
+  }
 
   const roleLabel = (id) => roles.find((r) => r.id === id)?.name || id
   const load = () => api.get('/api/users').then(setUsers).catch(() => {}).finally(() => setLoading(false))
@@ -130,7 +147,9 @@ export default function Team() {
                       </select>
                     </td>
                     <td className="px-3 py-3 text-slate-500">{u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'}</td>
-                    <td className="px-3 py-3 text-right">
+                    <td className="px-3 py-3 text-right whitespace-nowrap">
+                      <button onClick={() => openPw(u)} title="Set a new password for this user"
+                        className="mr-2 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">🔑 Set password</button>
                       <button onClick={() => removeMember(u)} disabled={String(u.id) === String(meId)} title={String(u.id) === String(meId) ? "Can't remove yourself" : 'Remove'}
                         className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40">Remove</button>
                     </td>
@@ -142,6 +161,24 @@ export default function Team() {
           </>
           )}
         </main>
+        {pwUser && (
+          <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4" onClick={() => !pwBusy && setPwUser(null)}>
+            <form onSubmit={savePw} onClick={(e) => e.stopPropagation()} className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+              <h3 className="text-base font-bold">Set password</h3>
+              <p className="mt-0.5 text-xs text-slate-500">{pwUser.name} · {pwUser.email}</p>
+              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">The old password can't be shown. Set a new one and share it with the user.</p>
+              <label className="mt-3 block text-xs font-semibold text-slate-600">New password</label>
+              <input autoFocus type={pw.show ? 'text' : 'password'} autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} placeholder="Min 6 characters" className={field} />
+              <label className="mt-3 block text-xs font-semibold text-slate-600">Confirm password</label>
+              <input type={pw.show ? 'text' : 'password'} autoComplete="new-password" value={pw.confirm} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} className={field} />
+              <label className="mt-2 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={pw.show} onChange={(e) => setPw({ ...pw, show: e.target.checked })} /> Show password</label>
+              <div className="mt-4 flex justify-end gap-2">
+                <button type="button" disabled={pwBusy} onClick={() => setPwUser(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold hover:bg-slate-50">Cancel</button>
+                <button type="submit" disabled={pwBusy} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60">{pwBusy ? 'Saving…' : 'Save password'}</button>
+              </div>
+            </form>
+          </div>
+        )}
       </div>
     </div>
   )

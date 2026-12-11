@@ -6992,3 +6992,220 @@ body .no-bottom-bar { display: none; }
   .ps-embed-shell .ncust-grid { grid-template-columns: 1fr; }
   .ps-embed-shell .nq-info-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   QUOTE · INVOICE · SALES ORDER — design pass (31 Oct 2026, dobara likha)
+
+   Field ek bhi nahi joda/hataya/badla. Markup ko haath nahi lagaya.
+   Sab kuch "Naya look" switch ke peeche: html[data-ui="v2"]. Top-bar ke user
+   menu se band karte hi purani screens hu-ba-hu wapis — bina deploy ke.
+
+   PEHLI KOSHISH KYUN NAKAM RAHI (aur sabaq):
+   Maine class ke naam STYLESHEET ki definitions se uthaye the. Magar form
+   un me se aadhi istemal hi nahi karta — misal: `.ni-input` aur `.no-input`
+   markup me maujood hi nahi, aur Quote ke 16 label sade `<label>` hain, class
+   wale nahi. Is liye rule kisi cheez par laga hi nahi aur screen waisi ki
+   waisi rahi. Ab vocabulary MARKUP se nikali gayi hai:
+
+     Quote   : nq-info-field (10) · nq-input (10) · nq-table-input (11)
+               nq-money-input (4) · nq-select (5) · 16 bare <label>
+     Invoice : ni-table-input (11) · ni-info-label (8) · ni-info-cell (8)
+               ni-num-input (6) · ni-price-input (4) · ni-info-select (3)
+     Order   : no-info-select (13) · no-table-input (11) · no-info-label (8)
+               no-info-field (8) · no-payment-label (7) · no-contact-input (4)
+
+   AGENT KO SAAMNE RAKH KAR:
+     • Jo khana BHARNA hai wo safed aur numayan; jo sirf PADHNA hai (quote #,
+       customer, lead #) wo halka grey aur dabba kam — agent ki aankh seedhi
+       wahan jaye jahan kaam karna hai. Pehle dono qareeb qareeb ek jaise the.
+     • Focus par saaf nili ring, kyunki form tab se bhara jata hai aur hamesha
+       pata rehna chahiye ke abhi kahan hain.
+     • Line-item ki table me ginti dayein se aur tabular — column me ghalat
+       number foran pakra jaye.
+     • Label chhota aur halka; parhne wali cheez wo hai jo likhi hai.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+html[data-ui="v2"] {
+  --ps-line: #e3e8f0;
+  --ps-edge: #cfd8e6;        /* bharne wale khane ki lakeer */
+  --ps-ink: #0f172a;
+  --ps-soft: #6b7a90;
+  --ps-head: #1e293b;
+  --ps-brand: #2563eb;
+  --ps-ring: rgba(37, 99, 235, .15);
+  --ps-ro-bg: #f4f6fa;       /* sirf padhne wala khana */
+}
+
+/* ── 1. Label: chhota, halka, ek jaisa teenon forms me ──────────────────── */
+html[data-ui="v2"] .nq-info-field > label,
+html[data-ui="v2"] .nq-field-label,
+html[data-ui="v2"] .ni-info-label,
+html[data-ui="v2"] .no-info-label,
+html[data-ui="v2"] .no-payment-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: .055em;
+  text-transform: uppercase;
+  color: var(--ps-soft);
+}
+
+/* ── 2. Bharne wale khane — safed, saaf lakeer, asli focus ring ─────────── */
+html[data-ui="v2"] .nq-input,
+html[data-ui="v2"] .nq-select,
+html[data-ui="v2"] .nq-table-input,
+html[data-ui="v2"] .nq-table-select,
+html[data-ui="v2"] .nq-money-input,
+html[data-ui="v2"] .ni-table-input,
+html[data-ui="v2"] .ni-num-input,
+html[data-ui="v2"] .ni-price-input,
+html[data-ui="v2"] .ni-info-select,
+html[data-ui="v2"] .ni-table-select,
+html[data-ui="v2"] .al-input,
+html[data-ui="v2"] .no-table-input,
+html[data-ui="v2"] .no-info-select,
+html[data-ui="v2"] .no-contact-input,
+html[data-ui="v2"] .no-pricing-input,
+html[data-ui="v2"] .no-table-select {
+  background: #fff;
+  border: 1px solid var(--ps-edge);
+  border-radius: 7px;
+  color: var(--ps-ink);
+  font-weight: 500;
+  font-family: inherit;
+  transition: border-color .12s ease, box-shadow .12s ease, background .12s ease;
+}
+html[data-ui="v2"] .nq-input:hover,
+html[data-ui="v2"] .nq-select:hover,
+html[data-ui="v2"] .nq-table-input:hover,
+html[data-ui="v2"] .ni-table-input:hover,
+html[data-ui="v2"] .ni-num-input:hover,
+html[data-ui="v2"] .ni-price-input:hover,
+html[data-ui="v2"] .ni-info-select:hover,
+html[data-ui="v2"] .no-table-input:hover,
+html[data-ui="v2"] .no-info-select:hover,
+html[data-ui="v2"] .no-contact-input:hover,
+html[data-ui="v2"] .no-pricing-input:hover { border-color: #aab8cc; }
+
+html[data-ui="v2"] .nq-input:focus,
+html[data-ui="v2"] .nq-select:focus,
+html[data-ui="v2"] .nq-table-input:focus,
+html[data-ui="v2"] .nq-table-select:focus,
+html[data-ui="v2"] .nq-money-input:focus,
+html[data-ui="v2"] .ni-table-input:focus,
+html[data-ui="v2"] .ni-num-input:focus,
+html[data-ui="v2"] .ni-price-input:focus,
+html[data-ui="v2"] .ni-info-select:focus,
+html[data-ui="v2"] .ni-table-select:focus,
+html[data-ui="v2"] .al-input:focus,
+html[data-ui="v2"] .no-table-input:focus,
+html[data-ui="v2"] .no-info-select:focus,
+html[data-ui="v2"] .no-contact-input:focus,
+html[data-ui="v2"] .no-pricing-input:focus,
+html[data-ui="v2"] .no-table-select:focus {
+  outline: none;
+  border-color: var(--ps-brand);
+  box-shadow: 0 0 0 3px var(--ps-ring);
+  background: #fff;
+}
+
+/* ── 3. Sirf padhne wala khana — peeche hat jaye ─────────────────────────── */
+html[data-ui="v2"] .nq-input-readonly,
+html[data-ui="v2"] .nq-input[readonly],
+html[data-ui="v2"] .ni-input-readonly,
+html[data-ui="v2"] .no-input-readonly,
+html[data-ui="v2"] input[readonly].nq-table-input,
+html[data-ui="v2"] input[readonly].ni-table-input,
+html[data-ui="v2"] input[readonly].no-table-input {
+  background: var(--ps-ro-bg);
+  border-color: transparent;
+  border-bottom: 1px solid var(--ps-line);
+  border-radius: 6px;
+  color: #51607a;
+  box-shadow: none;
+  font-weight: 600;
+}
+
+/* ── 4. Raqam seedh me, dayein se ────────────────────────────────────────── */
+html[data-ui="v2"] .nq-money-input,
+html[data-ui="v2"] .nq-td-num,
+html[data-ui="v2"] .nq-td-total,
+html[data-ui="v2"] .ni-num-input,
+html[data-ui="v2"] .ni-price-input,
+html[data-ui="v2"] .ni-amount,
+html[data-ui="v2"] .no-td-num,
+html[data-ui="v2"] .no-pricing-input,
+html[data-ui="v2"] .live-summary-stat {
+  font-variant-numeric: tabular-nums;
+}
+html[data-ui="v2"] .nq-money-input,
+html[data-ui="v2"] .ni-price-input,
+html[data-ui="v2"] .no-pricing-input { text-align: right; }
+
+/* ── 5. Dabba aur unwan — ek paimana ─────────────────────────────────────── */
+html[data-ui="v2"] .nq-card,
+html[data-ui="v2"] .ni-card,
+html[data-ui="v2"] .no-card {
+  border: 1px solid var(--ps-line);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .05);
+}
+html[data-ui="v2"] .nq-card-heading h3,
+html[data-ui="v2"] .ni-section-heading h3,
+html[data-ui="v2"] .no-section-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ps-head);
+  letter-spacing: -.01em;
+}
+html[data-ui="v2"] .nq-section-num-icon,
+html[data-ui="v2"] .nq-section-num,
+html[data-ui="v2"] .ni-section-num {
+  background: #eef3ff;
+  color: var(--ps-brand);
+  font-weight: 700;
+}
+
+/* ── 6. Line-item table — sar halka, lakeerein halki ─────────────────────── */
+html[data-ui="v2"] .nq-table th,
+html[data-ui="v2"] .ni-table th,
+html[data-ui="v2"] .no-table th {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--ps-soft);
+  border-bottom: 1px solid var(--ps-line);
+}
+html[data-ui="v2"] .nq-table td,
+html[data-ui="v2"] .ni-table td,
+html[data-ui="v2"] .no-table td { border-bottom: 1px solid #f0f3f8; }
+
+/* ── 7. Jama-khata: faisla kun ginti numayan ─────────────────────────────── */
+html[data-ui="v2"] .live-summary-total strong {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ps-ink);
+  letter-spacing: -.01em;
+}
+
+/* Artwork ka khana jab file apne upar aati hai — agent ko pata chale ke yahan
+   chhorna hai. Markup pehle se ye class lagata hai (Printshop ki tarah), rule
+   maujood nahi tha, is liye drag karne par kuch nahi badalta tha. */
+.nq-img-cell.dap-drop-active .nq-img-placeholder,
+.nq-img-cell.dap-drop-active .nq-img-thumb-wrap {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+}
+.nq-img-cell.nq-img-uploading { opacity: .65; }
+
+/* DTF: one artwork, several sizes (2 Dec 2026) */
+.no-size-add { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; height: 28px; padding: 0 9px; border: 1px dashed #c7d2fe; border-radius: 6px; background: #f5f7ff; color: #2920f3; font-size: 12px; font-weight: 600; cursor: pointer; }
+.no-size-add:hover { background: #eef1ff; border-style: solid; }
+.no-size-count { margin-left: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: #2920f3; color: #fff; font-size: 10px; line-height: 16px; text-align: center; }
+.no-row-size td { background: #fafbff; }
+.no-row-size .no-td-num { color: #94a3b8; font-size: 12px; }
+.no-size-of { display: inline-block; padding-left: 6px; color: #64748b; font-size: 12.5px; white-space: nowrap; }
+.no-size-thumb { width: 34px; height: 34px; object-fit: contain; border-radius: 6px; border: 1px solid #e2e8f0; background: #fff; opacity: .85; }

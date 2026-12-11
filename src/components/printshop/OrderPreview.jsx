@@ -13,7 +13,7 @@
 // `.ps-order-print .page`, so image and PDF both work.
 // ============================================================
 import { useEffect, useState } from 'react'
-import { printshop } from '../../lib/printshop.js'
+import { printshop, psImgFallback } from '../../lib/printshop.js'
 import { scopeCss } from './scopeCss.js'
 import { downloadPdf } from './docExport.js'
 
@@ -66,31 +66,71 @@ function colorHex(c) {
   return '#d1d5db'
 }
 
-const SIZE_COLS = ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL']
+// Size breakdown columns for the printed documents (sales order, purchase order).
+//
+// Kids' garments are sold by a number (DIGI's "select size"): 110 is US 4T, and so on (owner, 1 Dec 2026,
+// from DIGI's size table). The documents only had S…5XL columns, so a kids' line showed its qty and
+// zeros everywhere. Kids' sizes now get their own columns — the US size on top, the select size under
+// it — and only when the document has one. Any other size the columns do not know (XS, YS…) gets a
+// column too, so no quantity is ever lost from the breakdown.
+//
+// Copy of Printshop's decoinks-frontend/src/utils/sizeColumns.ts (keep the two in step).
 
-function normaliseSize(raw) {
-  const s = raw.trim().toUpperCase().replace(/\s+/g, '')
-  const m = /^(X+)L$/.exec(s)
-  if (m) return m[1].length === 1 ? 'XL' : `${m[1].length}XL`
+/** DIGI select size → US size. */
+const KID_SIZES = [['90', '2T'], ['100', '3T'], ['110', '4T'], ['120', '5T'], ['130', '6-7']]
+const KID_US = KID_SIZES.map(([, us]) => us)
+const KID_SELECT = Object.fromEntries(KID_SIZES.map(([sel, us]) => [us, sel]))
+const KID_FROM = Object.fromEntries([
+  ...KID_SIZES.map(([sel, us]) => [sel, us]),
+  ...KID_SIZES.map(([, us]) => [us, us]),
+  ['KIDS6-7', '6-7'], ['6/7', '6-7'], ['KIDS6/7', '6-7'], ['KID6-7', '6-7'],
+])
+const ADULT_COLS = ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL']
+const BEFORE_S = ['XXS', 'XS']
+
+/** "xxl" → "2XL", "110" → "4T", "Kids 6–7" → "6-7"; anything else upper-cased. */
+function sizeKey(raw) {
+  const s = String(raw ?? '').trim().toUpperCase().replace(/\s+/g, '').replace(/[–—]/g, '-')
+  if (KID_FROM[s]) return KID_FROM[s]
+  const x = /^(X+)L$/.exec(s)
+  if (x) return x[1].length === 1 ? 'XL' : `${x[1].length}XL`
   return s
 }
 
+/** "S-3, M-8, 110-2" → { S:3, M:8, 4T:2 }; a single size ("110") takes the whole qty. */
 function parseSizes(sizeStr, totalQty) {
   const r = {}
-  SIZE_COLS.forEach(s => { r[s] = 0 })
-  if (!sizeStr) return r
-  if (sizeStr.includes('-')) {
-    sizeStr.split(/[,;]/).forEach(part => {
-      const m = /^([A-Za-z0-9]+)-(\d+)$/.exec(part.trim())
-      if (!m) return
-      const key = normaliseSize(m[1])
-      if (SIZE_COLS.includes(key)) r[key] = parseInt(m[2])
-    })
-  } else {
-    const key = normaliseSize(sizeStr)
-    if (SIZE_COLS.includes(key)) r[key] = totalQty
+  const str = String(sizeStr ?? '').trim()
+  if (!str) return r
+  const whole = sizeKey(str)
+  // "6-7" is a size, not "size 6, qty 7".
+  if (KID_US.includes(whole) || !/[-:]\s*\d+\s*$/.test(str)) { r[whole] = (r[whole] || 0) + totalQty; return r }
+  for (const part of str.split(/[,;]/)) {
+    const m = /^(.+?)\s*[-:]\s*(\d+)$/.exec(part.trim())
+    if (!m) continue
+    // "6-7-2": the greedy-free match took "6"; prefer the known kids' size when the rest is "7-2".
+    const k6 = /^(.+)-(\d+)$/.exec(part.trim())
+    const key = k6 && KID_US.includes(sizeKey(k6[1])) ? sizeKey(k6[1]) : sizeKey(m[1])
+    const n = k6 && KID_US.includes(sizeKey(k6[1])) ? parseInt(k6[2]) : parseInt(m[2])
+    r[key] = (r[key] || 0) + n
   }
   return r
+}
+
+/** The columns a document needs: kids' sizes present, XS, the adult columns, then anything else present. */
+function sizeColumns(rows, base = ADULT_COLS) {
+  const seen = new Set()
+  for (const r of rows) for (const [k, v] of Object.entries(parseSizes(r.size, r.qty))) if (v) seen.add(k)
+  const kids = KID_US.filter(k => seen.has(k))
+  const before = BEFORE_S.filter(k => seen.has(k))
+  const known = new Set([...KID_US, ...BEFORE_S, ...base])
+  const others = [...seen].filter(k => !known.has(k)).sort()
+  return [...kids, ...before, ...base, ...others]
+}
+
+/** Header for a size column: kids' US size with its select size under it. */
+function sizeHead(k) {
+  return KID_SELECT[k] ? { label: k, sub: KID_SELECT[k] } : { label: k }
 }
 
 const CO = {
@@ -103,7 +143,7 @@ const CO = {
 // An artwork/mockup cell — renders the image or the same placeholder Printshop
 // uses. crossOrigin so html2canvas can capture it for Send to Chat.
 const Art = ({ src, alt, className = 'art-img', empty = <div className="art-empty">—</div>, style }) => src
-  ? <img className={className} src={src} alt={alt} crossOrigin="anonymous" style={style} />
+  ? <img className={className} src={src} alt={alt} crossOrigin="anonymous" style={style} onError={psImgFallback} />
   : empty
 
 // ── CSS — copied verbatim from Printshop's OrderPrintPage ────────────────────
@@ -327,6 +367,8 @@ export function OrderPreview({ orderId, order: given, onClose, notify, embedded 
   const apparelItems = isApparel ? allItems : []
   const hasFrontMockup = apparelItems.some(i => i.front_mockup)
   const hasBackMockup = apparelItems.some(i => i.back_mockup)
+  // Kids' sizes (110 = 4T…) get their own columns when the order has them (owner, 1 Dec 2026).
+  const SIZE_COLS = sizeColumns(apparelItems.map((i) => ({ size: i.size, qty: Number(i.qty) || 0 })))
   const apparelCols = 8 + SIZE_COLS.length + (hasFrontMockup ? 1 : 0) + (hasBackMockup ? 1 : 0)
   const dtfItems = isDtf ? allItems : []
   const gsItems = isGangsheet ? allItems : []
@@ -558,7 +600,7 @@ export function OrderPreview({ orderId, order: given, onClose, notify, embedded 
                   <th rowSpan={2} style={{ width: 78 }}>Total<br />(USD)</th>
                 </tr>
                 <tr>
-                  {SIZE_COLS.map(s => <th key={s} style={{ width: 34 }}>{s}</th>)}
+                  {SIZE_COLS.map(s => { const h = sizeHead(s); return <th key={s} style={{ width: 34 }} title={h.sub ? `US ${h.label} = select size ${h.sub}` : undefined}>{h.label}</th> })}
                 </tr>
               </thead>
               <tbody>
@@ -578,7 +620,7 @@ export function OrderPreview({ orderId, order: given, onClose, notify, embedded 
                       </td>
                       <td style={{ fontWeight: 700 }}>{item.qty}</td>
                       {SIZE_COLS.map(s => (
-                        <td key={s} className={sizes[s] ? 'sz-num' : 'sz-zero'}>{sizes[s]}</td>
+                        <td key={s} className={sizes[s] ? 'sz-num' : 'sz-zero'}>{sizes[s] || 0}</td>
                       ))}
                       <td><Art src={item.front_image} alt="front artwork" /></td>
                       <td><Art src={item.back_image} alt="back artwork" /></td>
@@ -727,7 +769,7 @@ export function OrderPreview({ orderId, order: given, onClose, notify, embedded 
                   <div key={aw.id} className="aw-card">
                     <div className="aw-img-wrap" style={{ height: imgHeight }}>
                       {aw.file_url && aw.file_type !== 'pdf'
-                        ? <img className="aw-img" src={aw.file_url} alt={aw.name} crossOrigin="anonymous" style={{ height: imgHeight }} />
+                        ? <img className="aw-img" src={aw.file_url} alt={aw.name} crossOrigin="anonymous" style={{ height: imgHeight }} onError={psImgFallback} />
                         : <div className="aw-no-img" style={{ height: imgHeight }}>No Image</div>}
                     </div>
                     <div className="aw-meta">

@@ -16,10 +16,20 @@ export const aiModels = () => ({ chat: CHAT_MODEL, embed: EMBED_MODEL })
 const PRICE = {
   // NOTE: priceOf() first-match startsWith karta hai, isliye lamba/khaas naam pehle
   // rakho (gpt-5-mini se pehle gpt-5 aa gaya to mini ka rate galat lagega).
+  // OpenAI — standard tier, short context, from developers.openai.com/api/docs/pricing (read 18 Nov 2026).
+  // gpt-5.6-sol is on promotional pricing until 30 Nov 2026. gpt-5.5 output was wrongly $25 here, and
+  // gpt-5 wrongly $5/$25 — both corrected.
+  'gpt-6.2-astra': [8.00, 40.00], 'gpt-6.2-sol': [2.00, 10.00],
+  'gpt-6.1-sol': [2.00, 10.00], 'gpt-6.1-terra': [1.00, 5.00],
+  'gpt-6-astra': [10.00, 50.00], 'gpt-6-sol': [2.00, 10.00], 'gpt-6-luna': [0.10, 0.50],
+  'gpt-5.6-sol': [4.00, 20.00], 'gpt-5.6-terra': [2.00, 12.00], 'gpt-5.6-luna': [0.20, 1.20],
+  'gpt-5.5': [5.00, 30.00],
+  'gpt-5.4-mini': [0.75, 4.50], 'gpt-5.4-nano': [0.20, 1.25], 'gpt-5.4': [2.50, 15.00],
+  'gpt-5.2': [1.75, 14.00], 'gpt-5.1': [1.25, 10.00],
+  'gpt-5-nano': [0.05, 0.40], 'gpt-5-mini': [0.25, 2.00], 'gpt-5': [1.25, 10.00],
   'gpt-4o-mini': [0.15, 0.60], 'gpt-4o': [2.50, 10.00],
   'gpt-4.1-mini': [0.40, 1.60], 'gpt-4.1-nano': [0.10, 0.40], 'gpt-4.1': [2.00, 8.00],
-  'gpt-5.5': [5.00, 25.00],
-  'gpt-5-nano': [0.05, 0.40], 'gpt-5-mini': [0.25, 2.00], 'gpt-5': [5.00, 25.00],
+  'o3': [2.00, 8.00],
   'text-embedding-3-small': [0.02, 0], 'text-embedding-3-large': [0.13, 0],
   // Groq (approx public rates — verify at groq.com/pricing)
   'openai/gpt-oss-120b': [0.15, 0.75], 'openai/gpt-oss-20b': [0.10, 0.50],
@@ -27,6 +37,14 @@ const PRICE = {
   'llama-3.3-70b-versatile': [0.59, 0.79], 'llama-3.1-8b-instant': [0.05, 0.08], 'llama': [0.59, 0.79],
 }
 const priceOf = (m) => PRICE[m] || PRICE[Object.keys(PRICE).find((k) => String(m || '').startsWith(k))] || [0, 0]
+/** "$0.20 / $1.20" per 1M tokens (input / output) for a model id, or '' when unknown. Used in the model pickers. */
+export const priceLabel = (model) => {
+  const id = String(model || '').replace(/^groq\//, '')
+  const [i, o] = priceOf(id)
+  if (!i && !o) return ''
+  const f = (n) => (n < 1 ? `$${n.toFixed(2)}` : `$${Number.isInteger(n) ? n : n.toFixed(2)}`)
+  return `${f(i)} / ${f(o)}`
+}
 // Live, in-memory usage since server start (resets on restart). Exposed via /api/ai/usage.
 const _usage = { since: new Date().toISOString(), calls: 0, total: 0, byTag: {}, byModel: {} }
 export const getUsageStats = () => _usage
@@ -177,7 +195,8 @@ export async function embed(input, { tag = 'embed' } = {}) {
 
 const stripFences = (t) => String(t || '').replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim()
 // GPT-5 family rejects custom temperature (only default=1) and uses max_completion_tokens.
-const isGpt5 = (m) => /^gpt-5/i.test(String(m || ''))
+// gpt-5.x, gpt-6.x aur o-series reasoning models hain: `temperature` nahi lete (bheja to 400).
+const isGpt5 = (m) => /^(gpt-5|gpt-6|o\d)/i.test(String(m || ''))
 
 // Returns parsed JSON object from the model (forced JSON mode). Routes OpenAI/Anthropic by model.
 export async function chatJSON(system, user, { model = CHAT_MODEL, temperature = 0.3, tag = 'chatJSON' } = {}) {

@@ -357,3 +357,75 @@ html.dark .tm-page {
 .tm-counted { position: relative; }
 .tm-count { position: absolute; right: 10px; bottom: 7px; font-size: 10.5px; color: var(--text-secondary); pointer-events: none; }
 .tm-textarea-sm { min-height: 64px; }
+
+/* ── Alerts & SLA Monitor ──────────────────────────────────────────────────
+   Wahi tm- tokens, sirf is screen ke apne hisse. Monitor par nazar dauraai
+   jati hai, parha nahi jata — is liye ginti tabular-nums me hai aur rang sirf
+   wahan jahan uska matlab hai (SLA, stage, priority). */
+.tma-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.tma-head h2 { font-size: 19px; font-weight: 600; color: var(--text-primary); }
+.tma-date { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; background: var(--tm-surface); }
+
+.tma-tabs { display: flex; gap: 6px; background: var(--tm-subtle); border-radius: 10px; padding: 4px; margin-bottom: 10px; overflow-x: auto; }
+.tma-tab { flex: 1 1 0; min-width: 110px; border: none; background: transparent; border-radius: 7px; padding: 8px 10px; font-size: 13px; font-weight: 500; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.tma-tab.is-on { background: var(--tm-surface); color: var(--primary); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+
+.tma-scopes { display: flex; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.tma-scope { flex: 1 1 180px; border: 1px solid var(--border); background: var(--tm-surface); border-radius: 10px; padding: 10px 14px; font-size: 13px; font-weight: 500; color: var(--text-secondary); cursor: pointer; }
+.tma-scope b { margin-left: 8px; font-variant-numeric: tabular-nums; }
+.tma-scope.is-on { border-color: var(--primary); color: var(--primary); background: var(--primary-light); }
+
+.tma-showing { font-size: 13px; color: var(--text-primary); margin-bottom: 10px; }
+.tma-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.tma-sel { width: auto; min-width: 150px; }
+
+.tma-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.tma-card { background: var(--tm-surface); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; display: flex; flex-direction: column; gap: 3px; text-align: left; }
+.tma-card b { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.tma-card-top { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+.tma-card-btn { cursor: pointer; font: inherit; }
+.tma-card-btn.is-on { box-shadow: 0 0 0 1px currentColor inset; }
+
+.tma-legend { font-size: 11.5px; color: var(--text-secondary); margin-bottom: 14px; }
+.tma-legend-sep { margin: 0 10px; opacity: .5; }
+
+.tma-queue-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; flex-wrap: wrap; }
+.tma-queue-head h3 { font-size: 15px; font-weight: 600; color: var(--text-primary); text-transform: capitalize; }
+.tma-queue-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tma-search { width: 260px; }
+
+.tma-table th, .tma-table td { vertical-align: middle; }
+.tma-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tma-over { color: #b91c1c; font-weight: 600; }
+.tma-sub { font-size: 11px; color: var(--text-secondary); margin-top: 1px; }
+.tma-pill { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 3px 10px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+
+.tma-ack { border: 1px solid var(--border); background: var(--tm-surface); color: var(--text-secondary); border-radius: 999px; padding: 4px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.tma-ack:hover { background: var(--tm-subtle); }
+.tma-ack.is-on { background: #d1fae5; border-color: #a7f3d0; color: #047857; }
+.tma-ack:disabled { opacity: .5; cursor: default; }
+.tma-tabs-top { max-width: 520px; margin-bottom: 16px; }
+
+/* Row ka Edit / Delete (16 Nov 2026) */
+.tm-row-act { display: inline-grid; width: 26px; height: 26px; margin-left: 2px; vertical-align: middle; font-size: 13px; }
+.tm-row-act:hover { color: var(--primary); }
+.tm-row-del:hover { background: #fee2e2; color: #b91c1c; }
+
+/* QA toggle (3 Dec 2026) */
+.tm-qa { display: inline-flex; align-items: center; gap: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--tm-surface); vertical-align: middle; }
+.tm-qa-btn { border: 0; background: transparent; color: var(--text-secondary); font-size: 11.5px; font-weight: 600; padding: 5px 9px; cursor: pointer; white-space: nowrap; font-family: inherit; }
+.tm-qa-btn + .tm-qa-btn { border-left: 1px solid var(--border); }
+.tm-qa-btn:disabled { cursor: default; opacity: .45; }
+.tm-qa.is-live .tm-qa-btn:disabled { opacity: .6; }
+.tm-qa.is-live .tm-qa-ok:not(:disabled):hover { background: #dcfce7; color: #15803d; }
+.tm-qa.is-live .tm-qa-no:not(:disabled):hover { background: #fee2e2; color: #b91c1c; }
+.tm-qa.is-live { border-color: #f59e0b; box-shadow: 0 0 0 2px rgba(245, 158, 11, .15); }
+.tm-qa-btn.is-on { opacity: 1 !important; color: #fff; }
+.tm-qa-ok.is-on { background: #16a34a; }
+.tm-qa-no.is-on { background: #dc2626; }
+.tm-qa-note { font-size: 10.5px; font-weight: 600; color: #b45309; padding: 0 8px; border-left: 1px solid var(--border); white-space: nowrap; }
+.tm-qa-hint { font-size: 10.5px; margin-top: 3px; }
+.tm-des-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 16px; }
+.tm-des-filters .tm-search { max-width: 360px; }
+/* Patli screen par .tm-layout column ban jata hai aur align-items:flex-start se .tm-main table jitna chaura ho jata tha (cards screen se bahar). */
+@media (max-width: 1280px) { .tm-layout > .tm-main { align-self: stretch; width: 100%; } }

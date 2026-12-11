@@ -9,17 +9,22 @@
 //
 // Differences, all deliberate:
 //   · it opens filled in from the chat, and from the linked Printshop customer;
-//   · the artwork upload cells are not here yet — artwork comes in a later step,
-//     so the columns they occupied are simply absent rather than half-working;
+//   · there is no Drive picker — front / back artwork is picked or dropped from
+//     the desktop on the row itself, and is stored by Printshop exactly as its
+//     own quotation screen stores it, so the line carries the same URL;
 //   · Save / Preview / Send to Chat replace Save / Preview PDF / Send to
 //     Customer, because sending here means sending into the conversation.
 // ============================================================
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  ChevronDown, Edit3, MessageCircle, Package, Plus, Save, Send, Trash2, User2,
+  ChevronDown, ClipboardList, Edit3, ExternalLink, Eye, MessageCircle, Package, Plus, Save, Send, Trash2, User2,
 } from 'lucide-react'
-import { printshop, matchColour, matchSize } from '../../lib/printshop.js'
+import { printshop, matchColour, matchSize, psImgFallback, PAYMENT_METHODS, paymentMethodCode, isPaymentMethodCode, paymentMethodForQuote } from '../../lib/printshop.js'
 import { ApparelStyleSelect } from './ApparelStyleSelect.jsx'
+import { ArtworkPair, ArtworkUploadCell } from './ArtworkUploadCell.jsx'
+import { useXv } from '../../lib/xv.js'
+import { useCustomerAddressGate } from './CustomerAddressDialog.jsx'
+import '../../styles/xv-quote-invoice.css'
 
 const uid = () => Math.random().toString(36).slice(2, 8)
 const fmt = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -404,13 +409,73 @@ function TermsSection({ paymentTerms, paymentMethod, setPaymentTerms, setPayment
   )
 }
 
+/* ── Extended view pieces (owner's mockup) — used only when useXv() is true ── */
+
+const OFF = 'Not available yet'
+const OFF_HERE = 'Not available here yet'
+// Payment Terms in the extended view — stored value, shown label.
+const XV_QUOTE_TERMS = [['Advance', '100% Advance'], ['Net 15', 'Net 15'], ['Net 30', 'Net 30'], ['Due on Receipt', 'Due on Receipt'], ['Paid', 'Paid']]
+
+// Ek patti wala card: neela header, chevron se band/khula. Band karne par andar
+// ka hissa sirf chhupta hai (unmount nahi), taaki kisi khane ki halat na mite.
+function XvSection({ title, right, children, defaultOpen = true, className }) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <section className={cn('xvq-card', !open && 'is-closed', className)}>
+      <header className="xvq-card-hd">
+        <button type="button" className="xvq-card-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <ChevronDown size={16} className="xvq-chev" /><h3>{title}</h3>
+        </button>
+        {right && <div className="xvq-card-right">{right}</div>}
+      </header>
+      <div className="xvq-card-body" hidden={!open}>{children}</div>
+    </section>
+  )
+}
+
+// Display-only formatting for an editable cell: formatted while idle, the raw
+// value while focused. The value handed to onValue is what the plain input gave.
+function XvFmtInput({ value, format, parse, onValue, ...rest }) {
+  const [draft, setDraft] = useState(null)
+  const el = useRef(null)
+  const selectNext = useRef(false)
+  // Select the raw text right after it replaces the formatted one, before any keystroke.
+  useLayoutEffect(() => { if (selectNext.current && el.current) { selectNext.current = false; el.current.select() } }, [draft])
+  return (
+    <input {...rest} ref={el} type="text" value={draft ?? format(value)}
+      onFocus={() => { selectNext.current = true; setDraft(String(value ?? '')) }}
+      onBlur={() => setDraft(null)}
+      onChange={(e) => { setDraft(e.target.value); onValue(parse ? parse(e.target.value) : e.target.value) }} />
+  )
+}
+const xvMoney = (v) => '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+const xvNum = (s) => { const n = +String(s).replace(/[$,\s]/g, ''); return Number.isFinite(n) ? n : 0 }
+const xvSizes = (s) => String(s ?? '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => x.replace(/\s*:\s*/, ': ')).join(' · ')
+
+function XvField({ label, off, note, wide, className, children }) {
+  return (
+    <div className={cn('xvq-field', off && 'is-off', wide && 'is-wide', className)} title={off ? OFF : undefined}>
+      <span className="xvq-label">{label}{note && <small className="xvq-note">{note}</small>}</span>
+      <div className="xvq-control">{children}</div>
+    </div>
+  )
+}
+
+const DownloadIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" />
+  </svg>
+)
+
 /* ── The form ─────────────────────────────────────────────────────────────── */
 
 export function PrintshopQuoteForm({
   conversationId, leadNumber, agentName, prefill, customer, savedQuote,
-  onSaved, onPreview, onSendToChat, onCreateCustomer, notify,
+  onSaved, onPreview, onSendToChat, onCreateCustomer, notify, fromOrderSummary = false,
+  xvSwitch = null,   // extended view only: the saved-quotation picker shown while composing
 }) {
   const p = prefill || {}
+  const xv = useXv()
 
   const [status, setStatus] = useState(savedQuote?.status || 'Draft')
   const [quoteDate, setQuoteDate] = useState(p.entry_date || today())
@@ -435,6 +500,7 @@ export function PrintshopQuoteForm({
   const [billingAddress, setBillingAddress] = useState(p.billing_address || '')
   const [shippingAddress, setShippingAddress] = useState(p.shipping_address || '')
   const [sameAsBilling, setSameAsBilling] = useState(false)
+  const addrGate = useCustomerAddressGate({ notify })
 
   const [activeTab, setActiveTab] = useState(p.order_type || 'apparel')
   const [apparelItems, setApparelItems] = useState([])
@@ -443,8 +509,10 @@ export function PrintshopQuoteForm({
   const [otherCharges, setOtherCharges] = useState(INITIAL_CHARGES)
   const [customerNotes, setCustomerNotes] = useState(p.customer_notes || '')
   const [internalNotes, setInternalNotes] = useState(p.internal_notes || '')
-  const [paymentTerms, setPaymentTerms] = useState(p.payment_terms || 'Due on Receipt')
-  const [paymentMethod, setPaymentMethod] = useState(p.payment_method || 'Bank Transfer')
+  // Extended view: terms default to Advance ("100% Advance") and the method is one of
+  // the shared lowercase codes. The normal layout keeps its own values exactly.
+  const [paymentTerms, setPaymentTerms] = useState(p.payment_terms || (xv ? 'Advance' : 'Due on Receipt'))
+  const [paymentMethod, setPaymentMethod] = useState(xv ? paymentMethodCode(p.payment_method || 'bank_transfer') : (p.payment_method || 'Bank Transfer'))
   const [saving, setSaving] = useState(false)
 
   // The rows the chat already produced, in the shape each tab's table wants.
@@ -543,7 +611,11 @@ export function PrintshopQuoteForm({
 
   const addApparelItem = () => setApparelItems((prev) => [...prev, {
     id: uid(), category: 'T-Shirt', description: '', variant: '', sizes: '', qty: 1, quotedCost: 0,
+    front_image: null, back_image: null,
   }])
+
+  // Ek line par jitni tasveerein lagi hain — wahi ginti Printshop bhi karta hai.
+  const artCount = (row) => Number(Boolean(row.front_image)) + Number(Boolean(row.back_image))
 
   const linkStyleToItem = (itemId, style) => {
     setApparelItems((prev) => prev.map((item) => (item.id === itemId ? applyStyle(item, style) : item)))
@@ -603,6 +675,7 @@ export function PrintshopQuoteForm({
   const transfersQty = transferRows.reduce((s, r) => s + r.qty, 0)
   const gangsheetQty = gangsheetRows.reduce((s, r) => s + r.qtySheets, 0)
   const gangsheetArtwork = gangsheetRows.reduce((s, r) => s + r.noArtworks, 0)
+  const apparelArtwork = apparelItems.reduce((s, i) => s + artCount(i), 0)
   const apparelWeightLbs = +(apparelItems.reduce((s, i) => s + apparelUnitWeightG(i) * i.qty, 0) / GRAMS_PER_LB).toFixed(2)
   const totals = useMemo(() => calculateQuotationTotals({
     productTotals: { apparel: apparelTotal, gangsheet: gangsheetTotal, transfers: transfersTotal },
@@ -612,7 +685,8 @@ export function PrintshopQuoteForm({
   const rowCount = apparelItems.length + transferRows.length + gangsheetRows.length
 
   /* ── Save — the identical payload Printshop's own screen builds ── */
-  const handleSave = async () => {
+  // `added`: the address just given to the customer in the Add-address dialog (the one automatic retry).
+  const saveQuote = async (added = null) => {
     let sortIdx = 0
     const allItems = []
     if (activeTab === 'apparel') {
@@ -625,7 +699,9 @@ export function PrintshopQuoteForm({
           unit_price: item.quotedCost,
           colors: color,
           sizes: item.sizes || undefined,
-          artwork_count: 0,
+          artwork_count: artCount(item),
+          front_image: item.front_image || null,
+          back_image: item.back_image || null,
           sort_order: sortIdx++,
           catalog_style_id: item.styleId || null,
           catalog_color_id: item.colorId || null,
@@ -653,6 +729,8 @@ export function PrintshopQuoteForm({
           qty: row.qtySheets,
           unit_price: row.quotedCost,
           artwork_count: row.noArtworks,
+          front_image: row.front_image || null,
+          back_image: row.back_image || null,
           sort_order: sortIdx++,
         })
       })
@@ -681,15 +759,16 @@ export function PrintshopQuoteForm({
       const quote = await printshop.quotations.create(conversationId, {
         order_type: activeTab,
         customer_id: customerId || undefined,
-        billing_address: billingAddress || undefined,
-        shipping_address: (sameAsBilling ? billingAddress : shippingAddress) || undefined,
+        billing_address: billingAddress || added?.billing || undefined,
+        shipping_address: (sameAsBilling ? billingAddress : shippingAddress) || added?.shipping || undefined,
         internal_notes: internalNotes || undefined,
         discount_pct: discountPct,
         items: allItems,
         estimated_shipping: estimatedShipping,
         rush_services: rushServices,
         payment_terms: paymentTerms,
-        payment_method: paymentMethod || undefined,
+        // Extended view picks a code; PrintShop's quotation stores the label ("Bank Transfer").
+        payment_method: (xv ? paymentMethodForQuote(paymentMethod) : paymentMethod) || undefined,
         customer_notes: customerNotes || undefined,
         company_name: companyName || undefined,
         customer_name: customerName || undefined,
@@ -713,12 +792,321 @@ export function PrintshopQuoteForm({
       onSaved?.(quote)
       notify?.(`Quotation ${quote.quote_number} created in Printshop`, 'success')
     } catch (e) {
+      const typedShip = (sameAsBilling ? billingAddress : shippingAddress) || ''
+      if (addrGate.handle(e, {
+        what: 'quotation',
+        customerId,
+        prefill: {
+          shipping: typedShip || p.shipping_address || '',
+          billing: billingAddress || p.billing_address || '',
+          source: !typedShip && p.shipping_address ? 'the CRM lead' : '',
+        },
+        retry: (a) => saveQuote(a),
+      })) return
       notify?.(e?.message || 'Quotation could not be created', 'error')
     } finally { setSaving(false) }
+  }
+  const handleSave = () => saveQuote(null)
+
+  // DTF / Gangsheet ke table dono shaklon me wahi hain — normal aur extended view.
+  const dtfSection = activeTab === 'dtf' && (
+      <section className="nq-card">
+        <div className="nq-section-header">
+          <span className="nq-tab-section-badge" style={{ background: '#fff7ed', color: '#c2410c' }}>🖨️ DTF Transfers</span>
+        </div>
+        <div className="nq-table-wrap"><table className="nq-table">
+          <thead><tr><th>#</th><th>Artwork No</th><th>Width (in)</th><th>Height (in)</th><th>Qty</th><th>Rate (USD)</th><th>Amount (USD)</th><th></th></tr></thead>
+          <tbody>
+            {transferRows.map((row, idx) => (
+              <tr key={row.id}>
+                <td className="nq-td-num">{idx + 1}</td>
+                <td><input className="nq-table-input" placeholder={`AW-${String(idx + 1).padStart(4, '0')}`} value={row.artworkNo} onChange={(e) => updateTransferRow(row.id, { artworkNo: e.target.value })} /></td>
+                <td><input className="nq-table-input nq-dimension-input" type="number" min="0" step="any" inputMode="decimal" placeholder="Width" value={row.width} onChange={(e) => updateTransferRow(row.id, { width: e.target.value })} /></td>
+                <td><input className="nq-table-input nq-dimension-input" type="number" min="0" step="any" inputMode="decimal" placeholder="Height" value={row.height} onChange={(e) => updateTransferRow(row.id, { height: e.target.value })} /></td>
+                <td><div className="nq-qty-input"><input className="nq-table-input" type="number" min={1} value={row.qty} onChange={(e) => updateTransferRow(row.id, { qty: +e.target.value })} /><span>pcs</span></div></td>
+                <td><div className="nq-money-input nq-money-quoted"><span>$</span><input type="number" step="any" value={row.quotedCost} onChange={(e) => updateTransferRow(row.id, { quotedCost: +e.target.value })} /></div></td>
+                <td className="nq-td-total">${fmt(row.qty * row.quotedCost)}</td>
+                <td><button className="nq-icon-btn nq-delete-btn" onClick={() => setTransferRows((prev) => prev.filter((r) => r.id !== row.id))}><Trash2 size={14} /></button></td>
+              </tr>
+            ))}
+            {transferRows.length === 0 && <tr><td colSpan={8} style={{ textAlign: 'center', color: '#94a3b8', padding: '18px 0' }}>No transfers yet — click "Add Transfer Row" below.</td></tr>}
+          </tbody>
+          <tfoot><tr className="live-summary-row">
+            <td colSpan={4}><span className="live-summary-title">DTF Summary</span></td>
+            <td><div className="live-summary-stat"><span>Total Qty</span><strong>{transfersQty}</strong></div></td>
+            <td><div className="live-summary-stat"><span>Total Artworks</span><strong>{transferRows.length}</strong></div></td>
+            <td><div className="live-summary-stat live-summary-total"><span>Section Total</span><strong>${fmt(transfersTotal)}</strong></div></td>
+            <td></td>
+          </tr></tfoot>
+        </table></div>
+        <button className="nq-add-row-btn" onClick={() => setTransferRows((prev) => [...prev, { id: uid(), artworkNo: '', width: '', height: '', qty: 1, quotedCost: 0 }])}><Plus size={12} /> Add Transfer Row</button>
+      </section>
+  )
+
+  const gangsheetSection = activeTab === 'gangsheet' && (
+      <section className="nq-card">
+        <div className="nq-section-header">
+          <span className="nq-tab-section-badge" style={{ background: '#f5f3ff', color: '#6d28d9' }}>📐 Gangsheet</span>
+        </div>
+        <div className="nq-table-wrap"><table className="nq-table">
+          <thead><tr><th>#</th><th>Gangsheet Size</th><th>No. of Artworks</th><th>Qty Sheets</th><th>Front Artwork</th><th>Back Artwork</th><th>Unit Price (USD)</th><th>Total Amount (USD)</th><th></th></tr></thead>
+          <tbody>
+            {gangsheetRows.map((row, idx) => (
+              <tr key={row.id}>
+                <td className="nq-td-num">{idx + 1}</td>
+                <td>
+                  {GANGSHEET_SIZES.includes(row.size) ? (
+                    <select className="nq-table-select" value={row.size} onChange={(e) => updateGangsheetRow(row.id, { size: e.target.value === '__custom__' ? '' : e.target.value })}>
+                      {GANGSHEET_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
+                      <option value="__custom__">Custom...</option>
+                    </select>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <input className="nq-table-input" style={{ width: 90 }} placeholder='e.g. 36" x 60"' value={row.size} onChange={(e) => updateGangsheetRow(row.id, { size: e.target.value })} autoFocus />
+                      <button type="button" title="Back to list" onClick={() => updateGangsheetRow(row.id, { size: '22" x 60"' })} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', fontSize: 13, lineHeight: 1 }}>✕</button>
+                    </div>
+                  )}
+                </td>
+                <td><input className="nq-table-input" type="number" value={row.noArtworks} onChange={(e) => updateGangsheetRow(row.id, { noArtworks: +e.target.value })} /></td>
+                <td><input className="nq-table-input" type="number" value={row.qtySheets} onChange={(e) => updateGangsheetRow(row.id, { qtySheets: +e.target.value })} /></td>
+                <td><ArtworkUploadCell imageUrl={row.front_image} label="Front" onUpload={(url, _d, err) => err ? notify?.(err, 'error') : updateGangsheetRow(row.id, { front_image: url })} onRemove={() => updateGangsheetRow(row.id, { front_image: null })} /></td>
+                <td><ArtworkUploadCell imageUrl={row.back_image} label="Back" onUpload={(url, _d, err) => err ? notify?.(err, 'error') : updateGangsheetRow(row.id, { back_image: url })} onRemove={() => updateGangsheetRow(row.id, { back_image: null })} /></td>
+                <td><div className="nq-money-input nq-money-quoted"><span>$</span><input type="number" step="any" value={row.quotedCost} onChange={(e) => updateGangsheetRow(row.id, { quotedCost: +e.target.value })} /></div></td>
+                <td className="nq-td-total">${fmt(row.qtySheets * row.quotedCost)}</td>
+                <td><button className="nq-icon-btn nq-delete-btn" onClick={() => setGangsheetRows((prev) => prev.filter((r) => r.id !== row.id))}><Trash2 size={14} /></button></td>
+              </tr>
+            ))}
+            {gangsheetRows.length === 0 && <tr><td colSpan={9} style={{ textAlign: 'center', color: '#94a3b8', padding: '18px 0' }}>No sheets yet — click "Add Gangsheet Row" below.</td></tr>}
+          </tbody>
+          <tfoot><tr className="live-summary-row">
+            <td colSpan={2}><span className="live-summary-title">Gangsheet Summary</span></td>
+            <td><div className="live-summary-stat"><span>Total Artworks</span><strong>{gangsheetArtwork}</strong></div></td>
+            <td><div className="live-summary-stat"><span>Total Sheets</span><strong>{gangsheetQty}</strong></div></td>
+            <td colSpan={3}></td>
+            <td><div className="live-summary-stat live-summary-total"><span>Section Total</span><strong>${fmt(gangsheetTotal)}</strong></div></td>
+            <td></td>
+          </tr></tfoot>
+        </table></div>
+        <button className="nq-add-row-btn" onClick={() => setGangsheetRows((prev) => [...prev, { id: uid(), size: '22" x 60"', noArtworks: 1, qtySheets: 1, quotedCost: 0, front_image: null, back_image: null }])}><Plus size={12} /> Add Gangsheet Row</button>
+      </section>
+  )
+
+  /* ── Extended view: owner's mockup layout over the very same state and Save ── */
+  if (xv) {
+    const shipCharge = otherCharges.find((c) => c.key === 'shipping')
+    const shipCost = shipCharge?.enabled ? shipCharge.quotedCost : 0
+    const rushTotal = +(totals.subtotal - totals.itemsTotal - totals.shipping).toFixed(2)
+    const shownShipping = sameAsBilling ? billingAddress : shippingAddress
+    const addRow = activeTab === 'apparel' ? addApparelItem
+      : activeTab === 'dtf' ? () => setTransferRows((prev) => [...prev, { id: uid(), artworkNo: '', width: '', height: '', qty: 1, quotedCost: 0 }])
+      : () => setGangsheetRows((prev) => [...prev, { id: uid(), size: '22" x 60"', noArtworks: 1, qtySheets: 1, quotedCost: 0, front_image: null, back_image: null }])
+    const totalQty = activeTab === 'apparel' ? apparelQty : activeTab === 'dtf' ? transfersQty : gangsheetQty
+    const preview = () => savedQuote ? onPreview?.(savedQuote.id) : notify?.('Save the quote first, then click Preview', 'error')
+    const sendToChat = () => savedQuote ? onSendToChat?.(savedQuote) : notify?.('Save the quote first, then send it', 'error')
+
+    return (
+      <div className="xvq xvq-quote ps-embedded">
+        {addrGate.dialog}
+        <header className="xvq-head">
+          <h1 className="xvq-title">Quotation</h1>
+          <span className="xvq-sep" />
+          <span className={cn('xvq-docno', !savedQuote?.quote_number && 'is-new')}>{savedQuote?.quote_number || 'New'}</span>
+          <span className="xvq-badge">{status}</span>
+          <div className="xvq-head-actions">
+            {xvSwitch}
+            <button type="button" className="xvq-btn" disabled title={OFF}><Edit3 size={14} /> Edit</button>
+            <button type="button" className="xvq-btn xvq-btn-primary" onClick={handleSave} disabled={saving}>
+              <Save size={14} /> {saving ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </header>
+
+        <XvSection title="Quotation Details"
+          right={fromOrderSummary ? <span className="xvq-tag">Created from Order Summary</span> : null}>
+          <div className="xvq-grid xvq-grid-3">
+            <XvField label="Source">
+              <div className="xvq-in xvq-in-static">
+                <span>{customerSource || 'Order Summary'}</span>
+                {leadNumber && <span className="xvq-link">{leadNumber} <ExternalLink size={12} /></span>}
+              </div>
+            </XvField>
+            <XvField label="Quote Date" note="not saved">
+              <input className="xvq-in" type="date" value={quoteDate} title="Not saved with the quotation"
+                onChange={(e) => { setQuoteDate(e.target.value); setValidUntil(addDays(e.target.value, 7)) }} />
+            </XvField>
+            <XvField label="Valid Until">
+              <input className="xvq-in" type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} />
+            </XvField>
+            <XvField label="Sales Agent" note="not saved">
+              <div className="xvq-in-icon"><User2 size={14} /><input className="xvq-in" placeholder="Agent name" title="Not saved with the quotation" value={agent} onChange={(e) => setAgent(e.target.value)} /></div>
+            </XvField>
+            <XvField label="Currency" off>
+              <select className="xvq-in" disabled title={OFF}><option>USD</option></select>
+            </XvField>
+            <XvField label="Payment Terms">
+              <select className="xvq-in" value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)}>
+                {!XV_QUOTE_TERMS.some(([v]) => v === paymentTerms) && <option value={paymentTerms}>{paymentTerms}</option>}
+                {XV_QUOTE_TERMS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </XvField>
+            <XvField label="Customer">
+              <CustomerCombobox value={customerText} onChange={handleSelectCustomer} />
+            </XvField>
+            <XvField label="Payment Method">
+              <select className="xvq-in" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                {paymentMethod && !isPaymentMethodCode(paymentMethod) && <option value={paymentMethod}>{paymentMethod}</option>}
+                {PAYMENT_METHODS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </XvField>
+            <XvField label="Entry Date">
+              <input className="xvq-in" type="date" value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
+            </XvField>
+          </div>
+          <div className="xvq-subrow">
+            {customerId
+              ? <span className="xvq-linked"><span className="xvq-pill xvq-pill-ok">Linked customer</span>{[customerName, companyName, billingEmail, contactNumber].filter(Boolean).join(' · ')}
+                  <button type="button" className="xvq-linkbtn" onClick={handleClearCustomer}>Change</button></span>
+              : <span className="xvq-muted">Search a saved customer — their details fill in automatically. New customer?{' '}
+                  <button type="button" className="xvq-linkbtn" onClick={onCreateCustomer}>Create one on the Customer tab</button></span>}
+            <div className="xvq-seg" role="group" aria-label="Quote type">
+              {QUOTE_TABS.map((t) => (
+                <button key={t.key} type="button" className={cn(activeTab === t.key && 'is-on')}
+                  disabled={rowCount > 0 && activeTab !== t.key}
+                  title={rowCount > 0 && activeTab !== t.key ? 'Remove all items before changing quote type' : undefined}
+                  onClick={() => setActiveTab(t.key)}>{t.label}</button>
+              ))}
+            </div>
+          </div>
+        </XvSection>
+
+        <XvSection title="Quotation Items"
+          right={<button type="button" className="xvq-btn xvq-btn-sm" onClick={addRow}><Plus size={14} /> Add Item</button>}>
+          {activeTab === 'apparel' && (
+            <div className="xvq-table-wrap">
+              <table className="xvq-table">
+                <thead><tr>
+                  <th className="c-num">#</th><th className="c-item">Item / Style</th><th className="c-color">Color</th><th className="c-sizes">Size &amp; Qty Breakdown</th>
+                  <th className="c-r">Qty</th><th className="c-r">Unit Price</th><th className="c-r">Amount</th>
+                  <th className="c-extra">Style</th><th className="c-extra">Category</th><th className="c-extra">SKU</th><th className="c-extra">Artwork</th><th className="c-extra">Weight</th><th className="c-extra" />
+                </tr></thead>
+                <tbody>
+                  {apparelItems.map((item, idx) => (
+                    <tr key={item.id}>
+                      <td className="c-num">{idx + 1}</td>
+                      <td className="c-item"><span className="xvq-item-name">{item.description || 'Apparel item'}{(item.brand || item.styleCode) && <span className="xvq-item-style"> · {[item.brand, item.styleCode].filter(Boolean).join(' ')}</span>}</span></td>
+                      <td>{item.styleId
+                        ? <select className="xvq-cell" value={item.colorId ?? ''} onChange={(e) => selectApparelColor(item, e.target.value)}><option value="">Select color</option>{(item.availableColors ?? []).map((c) => <option key={c.style_color_id} value={c.style_color_id}>{c.display_name}</option>)}</select>
+                        : <input className="xvq-cell" placeholder="Color" value={item.variant} onChange={(e) => updateApparelItem(item.id, { variant: e.target.value })} />}</td>
+                      <td className="c-sizes">{item.styleId
+                        ? <select className="xvq-cell" value={item.sizeId ?? ''} onChange={(e) => selectApparelSize(item, e.target.value)}><option value="">Select size</option>{(item.availableSizes ?? []).map((z) => <option key={z.style_size_id} value={z.style_size_id}>{z.size_name}</option>)}</select>
+                        : <XvFmtInput className="xvq-cell" placeholder="S:10, M:20, L:15" value={item.sizes} format={xvSizes} onValue={(v) => updateApparelItem(item.id, { sizes: v })} />}</td>
+                      <td className="c-r"><input className="xvq-cell xvq-cell-num" type="number" min={1} value={item.qty} onChange={(e) => updateApparelItem(item.id, { qty: +e.target.value })} /></td>
+                      <td className="c-r"><XvFmtInput className="xvq-cell xvq-cell-num xvq-cell-price" inputMode="decimal" value={item.quotedCost} format={xvMoney} parse={xvNum} onValue={(v) => updateApparelItem(item.id, { quotedCost: v })} /></td>
+                      <td className="c-r c-amt">${fmt(item.qty * item.quotedCost)}</td>
+                      <td className="c-extra"><ApparelStyleSelect value={item.styleCode} onSelect={(style) => linkStyleToItem(item.id, style)} onError={(m) => notify?.(m, 'error')} /></td>
+                      <td className="c-extra"><select className="xvq-cell" value={item.category} onChange={(e) => updateApparelItem(item.id, { category: e.target.value })}>{APPAREL_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select></td>
+                      <td className="c-extra"><code className="xvq-sku">{item.sku || (item.colorId && item.sizeId ? 'No SKU' : '—')}</code></td>
+                      <td className="c-extra"><ArtworkPair front={item.front_image} back={item.back_image} notify={notify} onChange={(patch) => updateApparelItem(item.id, patch)} /></td>
+                      <td className="c-extra">{apparelUnitWeightG(item) ? `${(apparelUnitWeightG(item) * item.qty / GRAMS_PER_LB).toFixed(2)} lbs` : '—'}</td>
+                      <td className="c-extra"><button type="button" className="xvq-del" title="Remove line" onClick={() => setApparelItems((prev) => prev.filter((r) => r.id !== item.id))}><Trash2 size={14} /></button></td>
+                    </tr>
+                  ))}
+                  {apparelItems.length === 0 && <tr><td colSpan={13} className="xvq-empty">No items yet — click &ldquo;Add Item&rdquo;, then pick a style on the row.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {activeTab === 'dtf' && <div className="xvq-legacy">{dtfSection}</div>}
+          {activeTab === 'gangsheet' && <div className="xvq-legacy">{gangsheetSection}</div>}
+          <div className="xvq-items-foot">
+            <span>Total Qty: <strong>{totalQty} {activeTab === 'gangsheet' ? 'Sheets' : 'Items'}</strong></span>
+            <span>Total: <strong>${fmt(totals.itemsTotal)}</strong></span>
+          </div>
+        </XvSection>
+
+        <div className="xvq-split">
+          <XvSection title="Shipping & Delivery" className="xvq-split-main">
+            <div className="xvq-grid xvq-grid-2">
+              <XvField label="Shipping Address" wide>
+                <div className="xvq-addr">
+                  <select className="xvq-in" value={shownShipping} disabled={sameAsBilling || !shippingAddress} onChange={(e) => setShippingAddress(e.target.value)}>
+                    <option value={shownShipping}>{shownShipping || 'No shipping address in Customer Master'}</option>
+                  </select>
+                  <label className="xvq-check"><input type="checkbox" checked={sameAsBilling}
+                    onChange={(e) => { setSameAsBilling(e.target.checked); if (e.target.checked) setShippingAddress(billingAddress) }} /> Same as billing</label>
+                </div>
+              </XvField>
+              {(billingAddress || !customerId) && (
+                <XvField label="Billing Address" wide>
+                  <select className="xvq-in" value={billingAddress} disabled={!billingAddress} onChange={(e) => setBillingAddress(e.target.value)}>
+                    <option value={billingAddress}>{billingAddress || 'Select a customer first'}</option>
+                  </select>
+                </XvField>
+              )}
+              <XvField label="Service" off>
+                <select className="xvq-in" disabled title={OFF}><option>UPS Ground</option></select>
+              </XvField>
+              <XvField label="Shipping Cost">
+                <span className="xvq-money xvq-money-in"><span>$</span><input className="xvq-in" type="number" min={0} step="any" value={shipCost}
+                  onChange={(e) => { const v = +e.target.value; updateCharge('shipping', { quotedCost: v, enabled: v > 0 }) }} /></span>
+              </XvField>
+              <XvField label="Requested Delivery" off>
+                <select className="xvq-in" disabled title={OFF}><option>Not specified</option></select>
+              </XvField>
+              <XvField label="Delivery Estimate" off>
+                <select className="xvq-in" disabled title={OFF}><option>To be confirmed</option></select>
+              </XvField>
+            </div>
+          </XvSection>
+
+          <XvSection title="Pricing Summary" className="xvq-split-side">
+            <dl className="xvq-sum">
+              <div><dt>Items</dt><dd>${fmt(totals.itemsTotal)}</dd></div>
+              <div><dt>Shipping</dt><dd>${fmt(totals.shipping)}</dd></div>
+              <div><dt>Rush</dt><dd>${fmt(rushTotal)}</dd></div>
+              <div><dt>Discount</dt><dd>{totals.discount ? '-' : ''}${fmt(Math.abs(totals.discount))}</dd></div>
+              <div><dt>Tax</dt><dd>$0.00</dd></div>
+            </dl>
+            <div className="xvq-total"><span>Total</span><strong>${fmt(totals.finalTotal)} USD</strong></div>
+          </XvSection>
+        </div>
+
+        <XvSection title="Other Charges" defaultOpen={false}
+          right={<span className="xvq-muted">Artwork, packaging, shipping &amp; discount</span>}>
+          <div className="xvq-legacy"><OtherChargesSection charges={otherCharges} toggleCharge={toggleCharge} updateCharge={updateCharge} /></div>
+        </XvSection>
+
+        <XvSection title="Notes & Terms">
+          <div className="xvq-notes">
+            <label className="xvq-note-col"><span className="xvq-label">Customer Notes</span>
+              <textarea className="xvq-in xvq-ta" rows={3} placeholder="Visible to the customer" value={customerNotes} onChange={(e) => setCustomerNotes(e.target.value)} /></label>
+            <label className="xvq-note-col"><span className="xvq-label">Internal Notes</span>
+              <textarea className="xvq-in xvq-ta" rows={3} placeholder="For team use only…" value={internalNotes} onChange={(e) => setInternalNotes(e.target.value)} /></label>
+          </div>
+          <XvField label="Terms" off wide className="is-terms">
+            <input className="xvq-in" disabled title={OFF} placeholder="Production begins after payment and required approvals." />
+          </XvField>
+        </XvSection>
+
+        <footer className="xvq-bar">
+          <span className="xvq-bar-stat">Quotation Status: <span className="xvq-badge">{status}</span></span>
+          <span className="xvq-bar-div" />
+          <span className="xvq-bar-stat">Sent: <span className="xvq-muted">Not yet sent</span></span>
+          <div className="xvq-bar-actions">
+            <button type="button" className="xvq-btn xvq-btn-outline" onClick={preview}><Eye size={14} /> Preview Quotation</button>
+            <button type="button" className="xvq-btn xvq-btn-primary" onClick={sendToChat}><Send size={14} /> Send to Customer</button>
+            <button type="button" className="xvq-btn xvq-btn-outline" disabled title={OFF_HERE}><ClipboardList size={14} /> Create Invoice</button>
+            <span className="xvq-bar-div" />
+            <button type="button" className="xvq-btn xvq-btn-ghost" disabled title={OFF_HERE}><DownloadIcon /> Download PDF</button>
+          </div>
+        </footer>
+      </div>
+    )
   }
 
   return (
     <div className="nq-page ps-embedded">
+      {addrGate.dialog}
       <header className="nq-header">
         <div className="nq-header-left"><h1 className="nq-title">{savedQuote ? 'Quotation' : 'New Quotation'}</h1></div>
         <div className="nq-header-actions">
@@ -770,117 +1158,43 @@ export function PrintshopQuoteForm({
                 <div><span className="nq-tab-section-badge" style={{ background: '#e0f2fe', color: '#0369a1' }}>👕 Items / Products</span><p className="nq-items-hint">Pick a style on each line — product, colours, sizes and SKU fill in automatically.</p></div>
               </div>
               <div className="nq-table-wrap"><table className="nq-table nq-apparel-table nq-catalog-items-table">
-                <thead><tr><th>#</th><th style={{ minWidth: 140 }}>Style</th><th>Category</th><th>Product</th><th>Color</th><th>Size</th><th>SKU</th><th>Qty</th><th>Unit Price</th><th>Amount</th><th>Weight</th><th></th></tr></thead>
+                <thead><tr><th>#</th><th style={{ minWidth: 140 }}>Style</th><th>Category</th><th>Product</th><th>Color</th><th>Size</th><th>SKU</th><th>Qty</th><th>Artwork <small>Front | Back</small></th><th>Unit Price</th><th>Amount</th><th>Weight</th><th></th></tr></thead>
                 <tbody>
                   {apparelItems.map((item, idx) => (
                     <tr key={item.id}>
                       <td className="nq-td-num">{idx + 1}</td>
                       <td><ApparelStyleSelect value={item.styleCode} onSelect={(style) => linkStyleToItem(item.id, style)} onError={(m) => notify?.(m, 'error')} /></td>
                       <td><select className="nq-table-select" value={item.category} onChange={(e) => updateApparelItem(item.id, { category: e.target.value })}>{APPAREL_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select></td>
-                      <td><div className="nq-quote-product"><div className="nq-quote-product-image">{item.productImage ? <img src={item.productImage} alt={item.description} /> : <Package size={20} />}</div><div><strong>{item.description || 'Legacy apparel item'}</strong><span>Brand: {item.brand || '—'}</span><span>Style: {item.styleCode || '—'}</span>{item.styleDescription && <small title={item.styleDescription}>{item.styleDescription}</small>}</div></div></td>
+                      <td><div className="nq-quote-product"><div className="nq-quote-product-image">{item.productImage ? <img src={item.productImage} alt={item.description} onError={psImgFallback} /> : <Package size={20} />}</div><div><strong>{item.description || 'Legacy apparel item'}</strong><span>Brand: {item.brand || '—'}</span><span>Style: {item.styleCode || '—'}</span>{item.styleDescription && <small title={item.styleDescription}>{item.styleDescription}</small>}</div></div></td>
                       <td>{item.styleId ? <select className="nq-table-select" value={item.colorId ?? ''} onChange={(e) => selectApparelColor(item, e.target.value)}><option value="">Select color</option>{(item.availableColors ?? []).map((c) => <option key={c.style_color_id} value={c.style_color_id}>{c.display_name}</option>)}</select> : <input className="nq-table-input" value={item.variant} onChange={(e) => updateApparelItem(item.id, { variant: e.target.value })} />}</td>
                       <td>{item.styleId ? <select className="nq-table-select" value={item.sizeId ?? ''} onChange={(e) => selectApparelSize(item, e.target.value)}><option value="">Select size</option>{(item.availableSizes ?? []).map((z) => <option key={z.style_size_id} value={z.style_size_id}>{z.size_name}</option>)}</select> : <ApparelSizePicker value={item.sizes} onChange={(sizes) => updateApparelItem(item.id, { sizes })} />}</td>
                       <td><code className="nq-item-sku">{item.sku || (item.colorId && item.sizeId ? 'No SKU' : 'Select color + size')}</code></td>
                       <td><div className="nq-qty-input"><input className="nq-table-input" type="number" min={1} value={item.qty} onChange={(e) => updateApparelItem(item.id, { qty: +e.target.value })} /><span>pcs</span></div></td>
+                      <td><ArtworkPair front={item.front_image} back={item.back_image} notify={notify} onChange={(patch) => updateApparelItem(item.id, patch)} /></td>
                       <td><div className="nq-money-input nq-money-quoted"><span>$</span><input type="number" step="any" value={item.quotedCost} onChange={(e) => updateApparelItem(item.id, { quotedCost: +e.target.value })} /></div></td>
                       <td className="nq-td-total">${fmt(item.qty * item.quotedCost)}</td>
                       <td>{apparelUnitWeightG(item) ? `${(apparelUnitWeightG(item) * item.qty / GRAMS_PER_LB).toFixed(2)} lbs` : '—'}</td>
                       <td><button className="nq-icon-btn nq-delete-btn" onClick={() => setApparelItems((prev) => prev.filter((r) => r.id !== item.id))}><Trash2 size={14} /></button></td>
                     </tr>
                   ))}
-                  {apparelItems.length === 0 && <tr><td colSpan={12} style={{ textAlign: 'center', color: '#94a3b8', padding: '26px 0' }}>No items yet — click &ldquo;Add Item&rdquo; below, then pick a style on the row.</td></tr>}
+                  {apparelItems.length === 0 && <tr><td colSpan={13} style={{ textAlign: 'center', color: '#94a3b8', padding: '26px 0' }}>No items yet — click &ldquo;Add Item&rdquo; below, then pick a style on the row.</td></tr>}
                 </tbody>
                 <tfoot><tr className="live-summary-row">
-                  <td colSpan={6}><span className="live-summary-title">Apparel Summary</span></td>
+                  <td colSpan={5}><span className="live-summary-title">Apparel Summary</span></td>
                   <td><div className="live-summary-stat"><span>Total Qty</span><strong>{apparelQty}</strong></div></td>
+                  <td><div className="live-summary-stat"><span>Total Artworks</span><strong>{apparelArtwork}</strong></div></td>
                   <td><div className="live-summary-stat"><span>Total Weight</span><strong>{apparelWeightLbs ? `${apparelWeightLbs} lbs` : '—'}</strong></div></td>
                   <td><div className="live-summary-stat live-summary-total"><span>Section Total</span><strong>${fmt(apparelTotal)}</strong></div></td>
-                  <td colSpan={3}></td>
+                  <td colSpan={4}></td>
                 </tr></tfoot>
               </table></div>
               <button className="nq-add-row-btn" onClick={addApparelItem}><Plus size={12} /> Add Item</button>
             </section>
           )}
 
-          {activeTab === 'dtf' && (
-            <section className="nq-card">
-              <div className="nq-section-header">
-                <span className="nq-tab-section-badge" style={{ background: '#fff7ed', color: '#c2410c' }}>🖨️ DTF Transfers</span>
-              </div>
-              <div className="nq-table-wrap"><table className="nq-table">
-                <thead><tr><th>#</th><th>Artwork No</th><th>Width (in)</th><th>Height (in)</th><th>Qty</th><th>Rate (USD)</th><th>Amount (USD)</th><th></th></tr></thead>
-                <tbody>
-                  {transferRows.map((row, idx) => (
-                    <tr key={row.id}>
-                      <td className="nq-td-num">{idx + 1}</td>
-                      <td><input className="nq-table-input" placeholder={`AW-${String(idx + 1).padStart(4, '0')}`} value={row.artworkNo} onChange={(e) => updateTransferRow(row.id, { artworkNo: e.target.value })} /></td>
-                      <td><input className="nq-table-input nq-dimension-input" type="number" min="0" step="any" inputMode="decimal" placeholder="Width" value={row.width} onChange={(e) => updateTransferRow(row.id, { width: e.target.value })} /></td>
-                      <td><input className="nq-table-input nq-dimension-input" type="number" min="0" step="any" inputMode="decimal" placeholder="Height" value={row.height} onChange={(e) => updateTransferRow(row.id, { height: e.target.value })} /></td>
-                      <td><div className="nq-qty-input"><input className="nq-table-input" type="number" min={1} value={row.qty} onChange={(e) => updateTransferRow(row.id, { qty: +e.target.value })} /><span>pcs</span></div></td>
-                      <td><div className="nq-money-input nq-money-quoted"><span>$</span><input type="number" step="any" value={row.quotedCost} onChange={(e) => updateTransferRow(row.id, { quotedCost: +e.target.value })} /></div></td>
-                      <td className="nq-td-total">${fmt(row.qty * row.quotedCost)}</td>
-                      <td><button className="nq-icon-btn nq-delete-btn" onClick={() => setTransferRows((prev) => prev.filter((r) => r.id !== row.id))}><Trash2 size={14} /></button></td>
-                    </tr>
-                  ))}
-                  {transferRows.length === 0 && <tr><td colSpan={8} style={{ textAlign: 'center', color: '#94a3b8', padding: '18px 0' }}>No transfers yet — click "Add Transfer Row" below.</td></tr>}
-                </tbody>
-                <tfoot><tr className="live-summary-row">
-                  <td colSpan={4}><span className="live-summary-title">DTF Summary</span></td>
-                  <td><div className="live-summary-stat"><span>Total Qty</span><strong>{transfersQty}</strong></div></td>
-                  <td><div className="live-summary-stat"><span>Total Artworks</span><strong>{transferRows.length}</strong></div></td>
-                  <td><div className="live-summary-stat live-summary-total"><span>Section Total</span><strong>${fmt(transfersTotal)}</strong></div></td>
-                  <td></td>
-                </tr></tfoot>
-              </table></div>
-              <button className="nq-add-row-btn" onClick={() => setTransferRows((prev) => [...prev, { id: uid(), artworkNo: '', width: '', height: '', qty: 1, quotedCost: 0 }])}><Plus size={12} /> Add Transfer Row</button>
-            </section>
-          )}
+          {dtfSection}
 
-          {activeTab === 'gangsheet' && (
-            <section className="nq-card">
-              <div className="nq-section-header">
-                <span className="nq-tab-section-badge" style={{ background: '#f5f3ff', color: '#6d28d9' }}>📐 Gangsheet</span>
-              </div>
-              <div className="nq-table-wrap"><table className="nq-table">
-                <thead><tr><th>#</th><th>Gangsheet Size</th><th>No. of Artworks</th><th>Qty Sheets</th><th>Unit Price (USD)</th><th>Total Amount (USD)</th><th></th></tr></thead>
-                <tbody>
-                  {gangsheetRows.map((row, idx) => (
-                    <tr key={row.id}>
-                      <td className="nq-td-num">{idx + 1}</td>
-                      <td>
-                        {GANGSHEET_SIZES.includes(row.size) ? (
-                          <select className="nq-table-select" value={row.size} onChange={(e) => updateGangsheetRow(row.id, { size: e.target.value === '__custom__' ? '' : e.target.value })}>
-                            {GANGSHEET_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
-                            <option value="__custom__">Custom...</option>
-                          </select>
-                        ) : (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <input className="nq-table-input" style={{ width: 90 }} placeholder='e.g. 36" x 60"' value={row.size} onChange={(e) => updateGangsheetRow(row.id, { size: e.target.value })} autoFocus />
-                            <button type="button" title="Back to list" onClick={() => updateGangsheetRow(row.id, { size: '22" x 60"' })} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', fontSize: 13, lineHeight: 1 }}>✕</button>
-                          </div>
-                        )}
-                      </td>
-                      <td><input className="nq-table-input" type="number" value={row.noArtworks} onChange={(e) => updateGangsheetRow(row.id, { noArtworks: +e.target.value })} /></td>
-                      <td><input className="nq-table-input" type="number" value={row.qtySheets} onChange={(e) => updateGangsheetRow(row.id, { qtySheets: +e.target.value })} /></td>
-                      <td><div className="nq-money-input nq-money-quoted"><span>$</span><input type="number" step="any" value={row.quotedCost} onChange={(e) => updateGangsheetRow(row.id, { quotedCost: +e.target.value })} /></div></td>
-                      <td className="nq-td-total">${fmt(row.qtySheets * row.quotedCost)}</td>
-                      <td><button className="nq-icon-btn nq-delete-btn" onClick={() => setGangsheetRows((prev) => prev.filter((r) => r.id !== row.id))}><Trash2 size={14} /></button></td>
-                    </tr>
-                  ))}
-                  {gangsheetRows.length === 0 && <tr><td colSpan={7} style={{ textAlign: 'center', color: '#94a3b8', padding: '18px 0' }}>No sheets yet — click "Add Gangsheet Row" below.</td></tr>}
-                </tbody>
-                <tfoot><tr className="live-summary-row">
-                  <td colSpan={2}><span className="live-summary-title">Gangsheet Summary</span></td>
-                  <td><div className="live-summary-stat"><span>Total Artworks</span><strong>{gangsheetArtwork}</strong></div></td>
-                  <td><div className="live-summary-stat"><span>Total Sheets</span><strong>{gangsheetQty}</strong></div></td>
-                  <td></td>
-                  <td><div className="live-summary-stat live-summary-total"><span>Section Total</span><strong>${fmt(gangsheetTotal)}</strong></div></td>
-                  <td></td>
-                </tr></tfoot>
-              </table></div>
-              <button className="nq-add-row-btn" onClick={() => setGangsheetRows((prev) => [...prev, { id: uid(), size: '22" x 60"', noArtworks: 1, qtySheets: 1, quotedCost: 0 }])}><Plus size={12} /> Add Gangsheet Row</button>
-            </section>
-          )}
+          {gangsheetSection}
 
           <OtherChargesSection charges={otherCharges} toggleCharge={toggleCharge} updateCharge={updateCharge} />
           <NotesSection customerNotes={customerNotes} internalNotes={internalNotes}

@@ -1,0 +1,476 @@
+/* Ported verbatim from Printshop decoinks-frontend/src/styles/artwork-vault-x.css (2026-11-20). Keep in step with it; studio-only additions are at the end. */
+/* Artwork Vault (16 Nov 2026), drawn to the owner's mockup. */
+.avx, .avx-modal { --b: #e2e8f2; --ink: #0f1d36; --mut: #5b6b86; --blue: #1d5fe8; --blue-d: #154cc4; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; align-items: start; color: var(--ink); min-width: 0; }
+.avx.with-panel { grid-template-columns: minmax(0, 1fr) 440px; gap: 18px; }
+.avx-main { display: grid; gap: 16px; min-width: 0; align-content: start; }
+.avx button, .avx select, .avx input { font-family: inherit; }
+
+/* Command bar */
+.avx-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.avx-search { flex: 1 1 320px; min-width: 0; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; background: #fff; border: 1px solid var(--b); border-radius: 11px; color: var(--blue); }
+.avx-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 14.5px; color: var(--ink); }
+.avx-search input::placeholder { color: var(--blue); opacity: .9; }
+.avx-search:focus-within { border-color: #8db0f3; box-shadow: 0 0 0 3px #1d5fe81f; }
+.avx-search button { border: 0; background: none; color: var(--mut); cursor: pointer; display: grid; place-items: center; }
+.avx-live { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; font-size: 14px; font-weight: 700; color: var(--ink); cursor: pointer; white-space: nowrap; padding: 6px 4px; }
+.avx-live i { width: 9px; height: 9px; border-radius: 50%; background: #9aa6b8; }
+.avx-live.on i { background: #16a34a; box-shadow: 0 0 0 3px #16a34a2b; } .avx-live.mid i { background: #f59e0b; } .avx-live.off i { background: #dc2626; }
+.avx-live:disabled { opacity: .6; cursor: progress; }
+.avx-btn { display: inline-flex; align-items: center; gap: 9px; height: 46px; padding: 0 16px; background: #fff; border: 1px solid var(--b); border-radius: 11px; font-size: 14.5px; font-weight: 700; color: var(--ink); cursor: pointer; white-space: nowrap; }
+.avx-btn:hover:not(:disabled) { border-color: #9dbdf7; background: #f8fbff; }
+.avx-btn:disabled { opacity: .6; cursor: progress; }
+.avx-export { position: relative; }
+.avx-pop { position: absolute; z-index: 40; top: calc(100% + 8px); left: 0; min-width: 236px; padding: 8px; background: #fff; border: 1px solid var(--b); border-radius: 12px; box-shadow: 0 16px 38px #0f1d3626; display: grid; gap: 2px; }
+.avx-pop.right { left: auto; right: 0; min-width: 214px; }
+.avx-pop button, .avx-pop a { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; background: none; border-radius: 8px; font-size: 14.5px; color: var(--ink); cursor: pointer; text-align: left; text-decoration: none; }
+.avx-pop button:hover, .avx-pop a:hover { background: #eef4ff; }
+.avx-pop svg { color: #3a4a66; flex: none; }
+.avx-pop hr { border: 0; border-top: 1px solid var(--b); margin: 4px 2px; }
+
+/* Period */
+.avx-periods { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid transparent; }
+.avx-periods button { border: 0; background: none; padding: 8px 18px 10px; font-size: 14.5px; font-weight: 700; color: #26354f; cursor: pointer; border-bottom: 3px solid transparent; }
+.avx-periods button.on { color: var(--blue); border-bottom-color: var(--blue); }
+.avx-periods button:hover:not(.on) { color: var(--blue); }
+
+/* Cards: the eight views */
+.avx-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; } /* 9 views since "Sent to Customer" (25 Nov 2026) */
+.avx-card { display: flex; align-items: center; gap: 12px; min-width: 0; height: 62px; padding: 0 16px; border: 1px solid transparent; border-radius: 12px; cursor: pointer; text-align: left; color: var(--ink); transition: box-shadow .15s, border-color .15s; }
+.avx-card-ico { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; }
+.avx-card-t { font-size: 14.5px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avx-card b { margin-left: auto; font-size: 21px; font-weight: 800; letter-spacing: -.01em; }
+.avx-card.blue { background: #eaf1fd; } .avx-card.blue .avx-card-ico { color: #1d5fe8; }
+.avx-card.violet { background: #efeefb; } .avx-card.violet .avx-card-ico { color: #5b4bd6; }
+.avx-card.red { background: #fdeeee; } .avx-card.red .avx-card-ico { color: #dc3a3a; }
+.avx-card.green { background: #e9f7ef; } .avx-card.green .avx-card-ico { color: #16a34a; }
+.avx-card:hover { box-shadow: 0 4px 14px #0f1d3617; }
+.avx-card.on { border-color: #6b97ee; box-shadow: 0 0 0 1px #6b97ee; }
+
+/* Filters */
+.avx-filters { display: flex; align-items: flex-end; gap: 18px 28px; flex-wrap: wrap; }
+.avx-filters > label, .avx-more > label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 800; letter-spacing: .02em; color: var(--ink); }
+.avx-filters > label > span:first-child { font-size: 12.5px; }
+.avx-sel { position: relative; display: block; min-width: 160px; }
+.avx-sel select { appearance: none; width: 100%; height: 40px; padding: 0 34px 0 12px; background: #fff; border: 1px solid var(--b); border-radius: 9px; font-size: 14px; color: var(--ink); cursor: pointer; }
+.avx-sel svg { position: absolute; right: 11px; top: 50%; transform: translateY(-50%); pointer-events: none; color: #26354f; }
+.avx-in { height: 40px; min-width: 200px; padding: 0 12px; background: #fff; border: 1px solid var(--b); border-radius: 9px; font-size: 14px; color: var(--ink); }
+.avx-filters .avx-in { border-color: transparent; background: transparent; padding-left: 0; color: var(--blue); font-weight: 600; }
+.avx-filters .avx-in::placeholder { color: var(--blue); opacity: 1; }
+.avx-link { display: inline-flex; align-items: center; gap: 9px; height: 40px; border: 0; background: none; font-size: 14.5px; font-weight: 700; color: #26354f; cursor: pointer; padding: 0 4px; }
+.avx-link:hover, .avx-link.on { color: var(--blue); }
+.avx-more { display: flex; gap: 14px 22px; flex-wrap: wrap; padding: 14px 16px; background: #fff; border: 1px solid var(--b); border-radius: 12px; }
+.avx-more > label { font-weight: 700; font-size: 12.5px; color: var(--mut); }
+
+/* Tabs */
+.avx-tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--b); margin-top: 2px; }
+.avx-tabs button { border: 0; background: none; padding: 10px 18px 12px; font-size: 14.5px; font-weight: 700; color: #26354f; cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -1px; }
+.avx-tabs button.on { color: var(--blue); border-bottom-color: var(--blue); }
+.avx-tabs button:hover:not(.on) { color: var(--blue); }
+
+.avx-picked { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 14px; background: #eaf1fd; border: 1px solid #c3d6f8; border-radius: 10px; font-size: 14px; }
+.avx-picked button { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; background: #fff; border: 1px solid #c3d6f8; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: var(--blue-d); cursor: pointer; }
+
+/* Table */
+.avx-tablecard { background: #fff; border: 1px solid var(--b); border-radius: 12px; overflow: hidden; min-width: 0; }
+.avx-scroll { overflow: auto; }
+.avx-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.avx-table th { position: sticky; top: 0; background: #fff; text-align: left; padding: 14px 8px; font-size: 12px; font-weight: 800; letter-spacing: .03em; color: var(--ink); border-bottom: 1px solid var(--b); white-space: nowrap; z-index: 1; }
+.avx-table td { padding: 8px; border-bottom: 1px solid #edf1f7; vertical-align: middle; white-space: nowrap; }
+.avx-table tbody tr { cursor: pointer; }
+.avx-table tbody tr:hover td { background: #f7faff; }
+.avx-table tbody tr.is-active td { background: #eaf1fd; }
+.avx-table tbody tr:focus-visible { outline: 2px solid #6b97ee; outline-offset: -2px; }
+.avx-table .c-ck { width: 34px; padding-right: 0; } .avx-table .c-ck input { width: 17px; height: 17px; accent-color: var(--blue); cursor: pointer; }
+.avx-table .c-date { color: #1e2e49; }
+.avx-table .c-name strong { font-weight: 700; }
+.avx-table .c-id span { color: var(--blue); font-weight: 800; }
+.avx-table .c-act { text-align: center; width: 56px; }
+.avx-thumb { width: 52px; height: 42px; border-radius: 8px; overflow: hidden; background: #0e1424; display: grid; place-items: center; }
+.avx-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.avx-thumb-fallback { display: grid; place-items: center; color: #8fa0bd; gap: 1px; } .avx-thumb-fallback small { font-size: 9px; font-weight: 700; }
+.avx-pill { display: inline-block; padding: 4px 9px; border-radius: 7px; font-size: 12.5px; font-weight: 700; }
+.avx-pill.green { background: #e1f5e8; color: #167a3a; } .avx-pill.blue { background: #e3edfd; color: #1d56d6; }
+.avx-pill.violet { background: #ebe9fb; color: #4b3fc4; } .avx-pill.amber { background: #fdf1d9; color: #9a5d06; } .avx-pill.grey { background: #eceff4; color: #526079; }
+.avx-pill.flat { padding: 0; background: none; }
+.avx-rowmenu { position: relative; display: inline-block; }
+.avx-rowmenu > button { width: 34px; height: 34px; border: 0; background: none; border-radius: 8px; color: #26354f; cursor: pointer; display: grid; place-items: center; }
+.avx-rowmenu > button:hover { background: #e7eefb; }
+.avx-skel td span { display: block; height: 46px; border-radius: 8px; background: linear-gradient(90deg, #eef2f8, #f7f9fc, #eef2f8); background-size: 200% 100%; animation: avxsh 1.2s infinite; }
+@keyframes avxsh { from { background-position: 200% 0 } to { background-position: -200% 0 } }
+.avx-empty { display: grid; justify-items: center; gap: 8px; padding: 46px 12px; color: var(--mut); }
+.avx-empty b { color: var(--ink); } .avx-empty button { height: 36px; padding: 0 16px; border: 1px solid var(--b); border-radius: 8px; background: #fff; color: var(--blue); font-weight: 700; cursor: pointer; }
+
+.avx-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 16px; font-size: 14px; color: #26354f; }
+.avx-pager { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.avx-pager button { min-width: 36px; height: 36px; padding: 0 8px; border: 1px solid var(--b); border-radius: 8px; background: #fff; font-size: 14px; font-weight: 600; color: var(--ink); cursor: pointer; display: grid; place-items: center; }
+.avx-pager button:hover:not(:disabled):not(.on) { border-color: #9dbdf7; }
+.avx-pager button.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+.avx-pager button:disabled { opacity: .45; cursor: default; }
+.avx-pager em { font-style: normal; padding: 0 4px; color: var(--mut); }
+.avx-sel.per { min-width: 130px; margin-left: 8px; } .avx-sel.per select { height: 36px; }
+
+/* Side panel */
+.avx-panel { position: sticky; top: 8px; display: grid; gap: 14px; align-content: start; max-height: calc(100vh - 16px); overflow: auto; padding: 0 0 14px; background: #fff; border: 1px solid var(--b); border-radius: 14px; }
+.avx-panel-x { position: absolute; z-index: 3; top: 10px; right: 10px; width: 34px; height: 34px; border-radius: 50%; border: 0; background: #0f1d36cc; color: #fff; cursor: pointer; display: grid; place-items: center; }
+.avx-panel-x:hover { background: #0f1d36; }
+.avx-stage { background: #000; border-radius: 14px 14px 0 0; height: 330px; overflow: auto; position: relative; }
+.avx-stage:fullscreen { height: 100vh; border-radius: 0; }
+.avx-canvas { display: grid; place-items: center; width: 100%; height: 100%; padding: 14px; box-sizing: border-box; }
+.avx-canvas img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; user-select: none; }
+.avx-canvas.zoomed { width: max-content; height: max-content; min-width: 100%; min-height: 100%; }
+.avx-stage-empty { display: grid; place-items: center; height: 100%; color: #9fb0cc; font-size: 14px; }
+.avx-zoombar { display: flex; align-items: center; gap: 14px; padding: 0 16px; }
+.avx-fit { position: relative; display: block; } .avx-fit select { appearance: none; height: 36px; min-width: 84px; padding: 0 28px 0 12px; border: 1px solid var(--b); border-radius: 8px; background: #fff; font-size: 14px; cursor: pointer; }
+.avx-fit svg { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.avx-zoomctl { display: inline-flex; align-items: center; gap: 10px; margin: 0 auto; font-size: 14px; }
+.avx-zoomctl button, .avx-full { border: 0; background: none; color: #26354f; cursor: pointer; width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; }
+.avx-zoomctl button:hover, .avx-full:hover { background: #eef2f9; }
+.avx-facts { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 11px 14px; margin: 4px 18px 0; font-size: 14px; }
+.avx-facts dt { font-weight: 800; color: var(--ink); } .avx-facts dd { margin: 0; color: #1e2e49; min-width: 0; overflow-wrap: anywhere; }
+.avx-facts .avx-pill { font-size: 14px; }
+.avx-facts .avx-pill.green { color: #16813c; } .avx-facts .avx-pill.blue { color: #1d56d6; } .avx-facts .avx-pill.violet { color: #4b3fc4; } .avx-facts .avx-pill.amber { color: #9a5d06; }
+.avx-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 6px 16px 0; }
+.avx-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 8px; white-space: nowrap; background: #fff; border: 1px solid var(--b); border-radius: 11px; font-size: 13.5px; font-weight: 700; color: var(--ink); cursor: pointer; }
+.avx-actions button:hover:not(:disabled) { border-color: #9dbdf7; background: #f8fbff; }
+.avx-actions button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.avx-actions button.primary:hover { background: var(--blue-d); }
+.avx-actions button:disabled { opacity: .6; cursor: progress; }
+
+@media (max-width: 1280px) {
+  .avx.with-panel { grid-template-columns: minmax(0, 1fr); }
+  .avx-panel { position: fixed; z-index: 60; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); max-height: none; border-radius: 0; box-shadow: -18px 0 40px #0f1d3640; }
+  .avx-stage { border-radius: 0; }
+}
+@media (max-width: 900px) {
+  .avx-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .avx-bar { gap: 10px; } .avx-search { flex-basis: 100%; }
+  .avx-cards { gap: 8px; }
+  .avx-card { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; column-gap: 8px; row-gap: 0; height: 62px; padding: 0 10px; }
+  .avx-card-ico { grid-row: 1 / span 2; width: 30px; height: 30px; } .avx-card-t { font-size: 12.5px; } .avx-card b { margin-left: 0; font-size: 18px; line-height: 1.1; }
+  .avx-actions { grid-template-columns: 1fr; }
+  .avx-filters { gap: 12px; } .avx-filters > label, .avx-sel, .avx-in { width: 100%; }
+  .avx-tabs, .avx-periods { overflow-x: auto; flex-wrap: nowrap; } .avx-tabs button, .avx-periods button { white-space: nowrap; }
+  .avx-table thead { display: none; }
+  .avx-table, .avx-table tbody, .avx-table tr, .avx-table td { display: block; }
+  .avx-table tr { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 2px 10px; padding: 10px 12px; border-bottom: 1px solid var(--b); position: relative; }
+  .avx-table td { border: 0; padding: 0; white-space: normal; }
+  .avx-table .c-ck { position: absolute; top: 10px; right: 52px; width: auto; }
+  .avx-table .c-thumb { grid-row: 1 / span 4; } .avx-table .c-act { position: absolute; top: 4px; right: 4px; width: auto; }
+  .avx-table td[data-label]::before { content: attr(data-label) ": "; color: var(--mut); font-size: 12px; }
+  .avx-table .c-name { grid-column: 2; font-size: 15px; } .avx-table td { grid-column: 2; }
+  .avx-table .c-name::before, .avx-table .c-id::before { content: none !important; }
+  .avx-facts { grid-template-columns: 108px minmax(0, 1fr); }
+}
+
+/* ── Ai-Gen Fnl screen (17 Nov 2026 mockup) ─────────────────────────────────── */
+.avx-daterow { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; font-size: 14.5px; }
+.avx-daterow > b { font-weight: 800; margin-right: 6px; }
+.avx-chip { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px; background: transparent; border: 1px solid transparent; border-radius: 999px; font-size: 14.5px; font-weight: 600; color: #26354f; cursor: pointer; position: relative; }
+.avx-chip:hover { background: #eef3fc; }
+.avx-chip.on { border-color: var(--blue); color: var(--blue); background: #fff; font-weight: 700; }
+.avx-chip-sel select { appearance: none; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; padding-right: 4px; outline: 0; }
+.avx-chip-sel svg { pointer-events: none; }
+.avx-datein { display: inline-flex; align-items: center; gap: 10px; }
+.avx-datein > b { font-weight: 800; }
+.avx-datein > span { position: relative; display: inline-flex; align-items: center; gap: 9px; height: 38px; padding: 0 14px; background: #fff; border: 1px solid var(--b); border-radius: 9px; color: #26354f; }
+.avx-datein em { font-style: normal; font-size: 14px; white-space: nowrap; }
+.avx-datein input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.avx-datein input:disabled { cursor: default; }
+.avx-datein input:disabled + em { color: #8a97ad; }
+
+.avx-cards.row { grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 10px; }
+.avx-cards.row .avx-card { display: grid; grid-template-columns: 1fr; grid-template-rows: auto auto auto; justify-items: start; align-content: center; gap: 4px; height: 96px; padding: 12px 14px; background: transparent; border-color: transparent; }
+.avx-cards.row .avx-card-ico { width: auto; height: auto; background: none; }
+.avx-cards.row .avx-card-t { font-size: 13px; font-weight: 700; }
+.avx-cards.row .avx-card b { margin: 0; font-size: 22px; line-height: 1.1; }
+.avx-cards.row .avx-card.on { background: #ebe6fb; border-color: #cbbff3; box-shadow: none; }
+.avx-cards.row .avx-card:not(.on):hover { background: #f3f6fc; box-shadow: none; }
+.avx-cards.row .avx-card.blue .avx-card-ico { color: #1d5fe8; } .avx-cards.row .avx-card.violet .avx-card-ico { color: #4b3fc4; }
+.avx-cards.row .avx-card.red .avx-card-ico { color: #dc3a3a; } .avx-cards.row .avx-card.green .avx-card-ico { color: #16a34a; }
+
+.avx-in.boxed { border: 1px solid var(--b); background: #fff; padding: 0 12px; color: var(--blue); font-weight: 600; }
+.avx-in.boxed::placeholder { color: var(--blue); opacity: 1; }
+.avx-filters:has(.avx-in.boxed) > label > span:first-child { font-size: 13px; letter-spacing: 0; font-weight: 700; text-transform: none; }
+
+.avx-table.fnl th { font-size: 12.5px; letter-spacing: 0; font-weight: 800; padding: 12px 6px; }
+.avx-table.fnl td { padding: 8px 6px; font-size: 13px; }
+.avx-table.fnl td.wrap { white-space: normal; min-width: 70px; max-width: 120px; line-height: 1.25; }
+.avx-table.fnl td.c-date.two { white-space: normal; width: 92px; line-height: 1.3; }
+.avx-table.fnl .c-id span { font-size: 12.5px; }
+.avx-table.fnl .c-act { width: 44px; }
+.avx-table tbody tr.is-ticked td { background: #efeafb; }
+.avx-table tbody tr.is-active.is-ticked td { background: #e6defa; }
+.avx-sort { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; font: inherit; font-weight: 800; color: inherit; cursor: pointer; padding: 0; }
+
+.avx-panel.fnl .avx-stage { background: #fff; border-bottom: 1px solid var(--b); }
+.avx-panel.fnl .avx-panel-x { background: #fff; color: var(--ink); box-shadow: 0 1px 6px #0f1d3633; }
+.avx-linkbtn { border: 0; background: none; padding: 0; font: inherit; color: var(--blue); font-weight: 700; cursor: pointer; text-decoration: none; text-align: left; }
+.avx-linkbtn:hover { text-decoration: underline; }
+
+.avx-modal { position: fixed; inset: 0; z-index: 80; background: #0f1d3659; display: grid; place-items: center; padding: 16px; }
+.avx-modal-box { width: min(460px, 100%); max-height: 80vh; overflow: auto; background: #fff; border-radius: 14px; padding: 16px 18px 18px; box-shadow: 0 24px 60px #0f1d3659; }
+.avx-modal-box header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 16px; }
+.avx-modal-box header button { border: 0; background: none; cursor: pointer; color: var(--mut); display: grid; place-items: center; }
+.avx-modal-note { color: var(--mut); font-size: 14px; margin: 14px 0; }
+.avx-modal-box ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.avx-modal-box li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--b); border-radius: 10px; }
+.avx-modal-box li small { display: block; color: var(--mut); font-size: 12.5px; margin-top: 2px; }
+.avx-modal-box li button { height: 34px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--blue); color: #fff; font-weight: 700; cursor: pointer; }
+.avx-modal-box li button:disabled { opacity: .6; }
+.avx-modal-box li em { font-style: normal; color: #16813c; font-weight: 700; font-size: 13px; }
+
+@media (max-width: 1280px) { .avx-cards.row { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .avx-cards.row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .avx-cards.row .avx-card { display: grid; height: 84px; background: #f3f6fc; }
+  .avx-table.fnl td.wrap, .avx-table.fnl td.c-date.two { max-width: none; width: auto; }
+}
+
+/* Ai-Gen Fnl: fit the thirteen columns beside the panel, and let the panel's buttons wrap as in the mockup. */
+.avx-table.fnl td.c-name { white-space: normal; max-width: 118px; line-height: 1.25; }
+.avx-table.fnl .c-id span { display: block; max-width: 150px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.avx-table.fnl .avx-thumb { width: 48px; height: 40px; }
+.avx-table.fnl th, .avx-table.fnl td { padding-left: 5px; padding-right: 5px; }
+.avx-table.fnl td.c-date.two { width: 78px; }
+.avx-panel.fnl .avx-actions button { white-space: normal; line-height: 1.2; text-align: left; justify-content: flex-start; padding: 8px 12px; min-height: 48px; height: auto; }
+.avx-panel.fnl .avx-actions button.primary { justify-content: center; text-align: center; }
+.avx-panel.fnl .avx-actions button svg { flex: none; }
+.avx-panel { min-width: 0; overflow-x: hidden; }
+.avx-actions button { min-width: 0; }
+
+/* ── Reference screen (17 Nov 2026 mockup) ─────────────────────────────────── */
+.avx-chip.on-soft { border-color: var(--b); background: #fff; color: var(--ink); }
+.avx-chip.on-soft select { min-width: 96px; }
+.avx-link.strong { color: var(--blue); }
+.avx-thumb.blank { background: #f1f3f8; color: #8a97ad; font-size: 18px; }
+.avx-table.ref td.wrap { max-width: 170px; min-width: 90px; }
+.avx-table.ref .c-act { white-space: nowrap; width: 80px; }
+.avx-dots { border: 0; background: none; font-size: 18px; font-weight: 700; color: #26354f; width: 30px; height: 30px; border-radius: 8px; cursor: pointer; line-height: 1; }
+.avx-dots:hover { background: #e7eefb; }
+
+.avx-refpanel { padding: 18px 20px 20px; gap: 16px; }
+.avx-panel-x.plain { background: none; color: var(--ink); box-shadow: none; top: 8px; right: 10px; }
+.avx-panel-x.plain:hover { background: #eef2f9; }
+.avx-refpic { background: #0b0f1d; border-radius: 12px; height: 200px; display: grid; place-items: center; overflow: hidden; margin-top: 30px; color: #9fb0cc; font-size: 14px; }
+.avx-refpic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.avx-ref-title { margin: 10px 0 0; font-size: 30px; font-weight: 800; letter-spacing: -.01em; }
+.avx-refpic + .avx-ref-title { margin-top: 2px; }
+.avx-ref-label { display: grid; gap: 8px; font-size: 18px; font-weight: 800; }
+.avx-ref-label textarea { min-height: 130px; resize: vertical; padding: 14px 16px; border: 1px solid #b9cdf5; border-radius: 10px; background: #fbfdff; font: inherit; font-size: 22px; font-weight: 400; color: var(--ink); }
+.avx-ref-label textarea:focus { outline: 0; border-color: var(--blue); box-shadow: 0 0 0 3px #1d5fe826; }
+.avx-ref-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 14px; }
+.avx-ref-grid > div { display: grid; gap: 7px; min-width: 0; }
+.avx-ref-grid b { font-size: 15px; }
+.avx-ref-field { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; background: #fff; border: 1px solid var(--b); border-radius: 9px; font-size: 15px; min-width: 0; }
+.avx-ref-field span { min-width: 0; overflow-wrap: anywhere; }
+.avx-ref-field svg { flex: none; color: #26354f; }
+.avx-ref-field.blue, .avx-ref-field.blue svg { color: var(--blue); font-weight: 700; }
+.avx-ref-edit { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--b); }
+.avx-ref-edit label { display: grid; gap: 5px; font-size: 13px; font-weight: 800; }
+.avx-ref-edit input, .avx-ref-edit select { height: 38px; padding: 0 10px; border: 1px solid var(--b); border-radius: 8px; background: #fff; font-size: 14px; font-weight: 400; color: var(--ink); }
+.avx-ref-status { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.avx-ref-save { height: 42px; border: 0; border-radius: 10px; background: var(--blue); color: #fff; font-size: 14.5px; font-weight: 700; cursor: pointer; }
+.avx-ref-save:disabled { background: #b9c6dc; cursor: default; }
+.avx-ref-actions { display: grid; grid-template-columns: auto 1fr; gap: 12px; padding-top: 6px; }
+.avx-ref-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 48px; padding: 0 14px; border: 1px solid var(--b); border-radius: 10px; background: #fff; font-size: 15px; font-weight: 600; color: var(--ink); cursor: pointer; white-space: nowrap; }
+.avx-ref-actions button:hover:not(:disabled) { border-color: #9dbdf7; background: #f8fbff; }
+.avx-ref-actions button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.avx-ref-actions button.primary:hover:not(:disabled) { background: var(--blue-d); }
+.avx-ref-actions button:disabled { opacity: .6; cursor: progress; }
+.avx-ref-actions button:nth-child(3) { grid-column: 1 / -1; }
+
+.avx-modal-box.wide { width: min(520px, 100%); }
+.avx-form { display: grid; gap: 12px; }
+.avx-form label { display: grid; gap: 5px; font-size: 13px; font-weight: 800; }
+.avx-form input, .avx-form select, .avx-form textarea { padding: 0 10px; height: 40px; border: 1px solid var(--b); border-radius: 8px; background: #fff; font: inherit; font-size: 14px; font-weight: 400; color: var(--ink); }
+.avx-form textarea { height: 96px; padding: 10px; resize: vertical; }
+.avx-found { list-style: none; margin: -6px 0 0; padding: 4px; border: 1px solid var(--b); border-radius: 9px; display: grid; gap: 2px; max-height: 180px; overflow: auto; }
+.avx-found button { width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 7px; font: inherit; font-size: 14px; cursor: pointer; display: flex; justify-content: space-between; gap: 10px; }
+.avx-found button:hover { background: #eef4ff; } .avx-found small { color: var(--mut); }
+.avx-picked-cust { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; background: #eaf1fd; border-radius: 8px; font-weight: 700; font-size: 14px; }
+.avx-picked-cust button { border: 0; background: none; cursor: pointer; display: grid; place-items: center; color: var(--mut); }
+
+/* Reference panel: nothing may be wider than the panel. */
+.avx-refpanel > * { min-width: 0; }
+.avx-refpanel { box-sizing: border-box; }
+.avx-ref-label textarea, .avx-ref-edit input, .avx-ref-edit select { width: 100%; box-sizing: border-box; }
+.avx-ref-label textarea { font-size: 20px; }
+.avx-ref-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.avx-ref-actions { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.avx-ref-actions button { white-space: normal; min-width: 0; line-height: 1.2; padding: 8px 10px; height: auto; min-height: 48px; font-size: 14px; }
+.avx-filters .avx-sel { min-width: 140px; }
+
+/* ── Source screen (17 Nov 2026 mockup): the picture sits on a transparency grid. ── */
+.avx-panel.source .avx-stage { background-color: #fff; background-image: conic-gradient(#e3e7ee 25%, #fff 0 50%, #e3e7ee 0 75%, #fff 0); background-size: 16px 16px; border-bottom: 1px solid var(--b); }
+.avx-panel.source .avx-panel-x { background: #fff; color: var(--ink); box-shadow: 0 1px 6px #0f1d3633; }
+.avx-table.fnl.plain .c-id span { max-width: 200px; }
+.avx-table.fnl.plain td.wrap { max-width: 150px; }
+.avx-actions button svg { flex: none; }
+
+/* ── Ai-Gen Wrk: the selection bar that moves ticked files on (17 Nov 2026 mockup) ── */
+.avx-picked.promote { background: #eaedf8; border: 0; border-radius: 10px; padding: 10px 16px; gap: 14px; font-size: 16px; }
+.avx-picked.promote i { width: 1px; height: 26px; background: #9aa6bf; }
+.avx-picked .avx-promote { display: inline-flex; align-items: center; gap: 9px; height: 42px; padding: 0 20px; background: var(--blue); border: 0; border-radius: 9px; color: #fff; font-size: 14.5px; font-weight: 700; cursor: pointer; }
+.avx-picked .avx-promote:hover:not(:disabled) { background: var(--blue-d); }
+.avx-picked .avx-promote:disabled { opacity: .6; cursor: progress; }
+
+/* ── PR Artworks and Mock-ups (17 Nov 2026 mockups) ── */
+.avx-panel.wrk .avx-stage, .avx-panel.pr .avx-stage { background-color: #fff; background-image: conic-gradient(#e3e7ee 25%, #fff 0 50%, #e3e7ee 0 75%, #fff 0); background-size: 16px 16px; border-bottom: 1px solid var(--b); }
+.avx-panel.mockup .avx-stage { background: #f4f5f8; border-bottom: 1px solid var(--b); }
+.avx-panel.wrk .avx-panel-x, .avx-panel.pr .avx-panel-x, .avx-panel.mockup .avx-panel-x { background: #fff; color: var(--ink); box-shadow: 0 1px 6px #0f1d3633; }
+.avx-panel.pr .avx-actions button.primary, .avx-panel.mockup .avx-actions button.primary { background: var(--blue); }
+.avx-actions button:disabled:not(.primary) { opacity: .5; cursor: not-allowed; }
+.avx-panel.pr .avx-actions button, .avx-panel.mockup .avx-actions button, .avx-panel.wrk .avx-actions button { white-space: normal; line-height: 1.2; text-align: left; justify-content: flex-start; padding: 8px 12px; min-height: 48px; height: auto; }
+.avx-panel.pr .avx-actions button.primary, .avx-panel.mockup .avx-actions button.primary { justify-content: center; text-align: center; }
+.avx-editrow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.avx-editrow > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.avx-pencil { border: 0; background: none; color: #7b879b; cursor: pointer; padding: 3px; border-radius: 6px; display: inline-grid; place-items: center; opacity: .55; }
+.avx-editrow:hover .avx-pencil, .avx-pencil:focus-visible { opacity: 1; background: #eef2f9; }
+.avx-editbox { display: flex; align-items: center; gap: 4px; width: 100%; }
+.avx-editbox input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid #9dbdf7; border-radius: 6px; font: inherit; font-size: 13.5px; }
+.avx-editbox button { border: 0; background: #eef2f9; border-radius: 6px; width: 28px; height: 28px; display: grid; place-items: center; cursor: pointer; color: #26354f; }
+.avx-editbox button:first-of-type { background: var(--blue); color: #fff; }
+
+/* Seven data columns beside the panel (PR Artworks, Mock-ups): a little tighter. */
+.avx-table.fnl:not(.plain) th, .avx-table.fnl:not(.plain) td { padding-left: 4px; padding-right: 4px; }
+.avx-table.fnl td.wrap { max-width: 110px; }
+.avx-table.fnl:not(.plain) .c-id span { max-width: 118px; }
+
+/* ── Gangsheets (17 Nov 2026 mockup): three wide buttons, one under another ── */
+.avx-panel.gangsheet .avx-stage { background-color: #fff; background-image: conic-gradient(#e3e7ee 25%, #fff 0 50%, #e3e7ee 0 75%, #fff 0); background-size: 16px 16px; border-bottom: 1px solid var(--b); }
+.avx-panel.gangsheet .avx-panel-x { background: #fff; color: var(--ink); box-shadow: 0 1px 6px #0f1d3633; }
+.avx-panel.gangsheet .avx-actions { grid-template-columns: 1fr; }
+.avx-panel.gangsheet .avx-actions button { justify-content: center; }
+.avx-panel.gangsheet .avx-actions button:disabled.primary { background: #b9c6dc; border-color: #b9c6dc; cursor: not-allowed; }
+.avx-table.fnl td.c-name, .avx-table.fnl .c-id { white-space: normal; }
+
+/* ── Studio-only additions (not in Printshop) ─────────────────────────────── */
+.avx-page { padding: 24px; min-width: 0; }
+@media (max-width: 640px) { .avx-page { padding: 16px; } }
+.avx-partial { padding: 10px 14px; background: #fff8e6; border: 1px solid #f3d58b; border-radius: 10px; font-size: 13.5px; line-height: 1.45; color: #6b4e00; }
+.avx-sort:disabled, .avx-sel select:disabled, .avx-pop button:disabled { cursor: not-allowed; opacity: .55; }
+.avx-modal-note.err { color: #b91c1c; }
+.avx-toasts { position: fixed; right: 18px; bottom: 18px; z-index: 1000; display: grid; gap: 8px; max-width: min(420px, calc(100vw - 36px)); }
+.avx-toast { padding: 11px 14px; border-radius: 10px; background: #0f1d36; color: #fff; font-size: 14px; font-weight: 600; box-shadow: 0 8px 24px #0f1d3633; }
+.avx-toast.err { background: #b91c1c; }
+.avx-toast.ok { background: #15803d; }
+/* The studio's customer / folder facets: narrow, so Printshop's one-line filter row still fits. */
+.avx-filters .avx-facet .avx-in { min-width: 0; width: 170px; }
+.avx-filters .avx-facet .avx-sel { min-width: 0; width: 150px; }
+@media (max-width: 640px) { .avx-filters .avx-facet .avx-in, .avx-filters .avx-facet .avx-sel { width: 100%; } }
+
+/* Lead / Customer dropdown (EntityPicker, 22 Nov 2026). */
+.avx-picker { position: relative; min-width: 220px; }
+.avx-picker-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; height: 40px; padding: 0; border: 0; background: transparent; color: var(--blue); font-size: 14px; font-weight: 600; cursor: pointer; text-align: left; }
+.avx-picker-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avx-picker-btn.set { color: var(--ink); font-weight: 700; }
+.avx-picker.boxed .avx-picker-btn { padding: 0 12px; background: #fff; border: 1px solid var(--b); border-radius: 9px; }
+.avx-picker-pop { width: 340px; max-width: calc(100vw - 32px); padding: 8px; }
+.avx-picker-search { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px; border: 1px solid var(--b); border-radius: 9px; color: #5b6b86; }
+.avx-picker-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 14px; color: var(--ink); }
+.avx-picker-list { max-height: 320px; overflow-y: auto; display: grid; gap: 1px; margin-top: 6px; }
+.avx-picker-list button { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; }
+.avx-picker-list button b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avx-picker-list button small { flex: none; color: #5b6b86; font-size: 12px; }
+.avx-picker-list button.on { background: #eef4ff; }
+.avx-picker-list button.on b { color: var(--blue); font-weight: 700; }
+.avx-picker-note { margin: 6px 10px; color: #5b6b86; font-size: 13px; }
+.avx-periods-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
+.avx-periods-row .avx-dates { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+@media (max-width: 700px) { .avx-picker { width: 100%; } }
+.avx-filters > .avx-field, .avx-more > .avx-field { display: grid; gap: 6px; font-size: 12.5px; font-weight: 800; letter-spacing: .02em; color: var(--ink); }
+.avx-page .avx-picker-search input:focus { border: 0; box-shadow: none; outline: 0; }
+
+/* ── Upload a working file: "made from which reference?" (22 Nov 2026) ── */
+.avx-refpick-wrap { display: grid; gap: 6px; }
+.avx-refpick-label { font-size: 13px; font-weight: 700; color: var(--ink, #0f1d36); }
+.avx-refpick-label small { font-weight: 500; color: var(--mut); margin-left: 6px; }
+.avx-refpick { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; max-height: 270px; overflow: auto; padding: 2px; }
+.avx-refpick-item { display: grid; gap: 3px; padding: 6px; border: 1.5px solid var(--b); border-radius: 10px; background: #fff; cursor: pointer; text-align: left; min-width: 0; }
+.avx-refpick-item:hover { border-color: var(--blue); }
+.avx-refpick-item.on { border-color: var(--blue); box-shadow: 0 0 0 2px #2563eb33; background: #f3f7ff; }
+.avx-refpick-img { display: grid; place-items: center; height: 76px; border-radius: 7px; overflow: hidden; background: #f4f6fa; }
+.avx-refpick-img img { width: 100%; height: 100%; object-fit: contain; }
+.avx-refpick-item b { font-size: 11.5px; line-height: 1.25; overflow-wrap: anywhere; }
+.avx-refpick-item small { font-size: 11px; color: var(--mut); }
+.avx-modal-box.wide:has(.avx-refpick) { width: min(680px, 100%); max-height: 88vh; }
+
+/* Editing mode (CRM, owner 30 Nov 2026): mark files SRC / REF / WRK / FNL / FNLA. */
+.avx-btn.avx-btn-on { background: var(--blue); border-color: var(--blue); color: #fff; }
+.avx-btn.avx-btn-on:hover:not(:disabled) { background: var(--blue-d); border-color: var(--blue-d); }
+.avx-markbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 14px; background: #fff7e6; border: 1px solid #f5d48a; border-radius: 10px; font-size: 14px; }
+.avx-markbar b { color: #8a5a00; margin-right: 4px; }
+.avx-markbar span { color: var(--mut); margin-right: 4px; }
+.avx-markbar button { height: 32px; min-width: 54px; padding: 0 12px; background: #fff; border: 1px solid #e9c46a; border-radius: 8px; font-size: 13px; font-weight: 800; letter-spacing: .02em; color: #7a4f00; cursor: pointer; }
+.avx-markbar button:hover:not(:disabled) { background: #fff1cc; }
+.avx-markbar button:disabled { opacity: .45; cursor: not-allowed; }
+.avx-markbar .avx-markbar-done { margin-left: auto; color: var(--ink); border-color: var(--b); font-weight: 700; letter-spacing: 0; }
+td.c-mark { white-space: nowrap; }
+.avx-marks { display: inline-flex; gap: 4px; }
+.avx-marks button { height: 26px; padding: 0 7px; border: 1px solid var(--b); background: #fff; border-radius: 6px; font-size: 11.5px; font-weight: 800; color: var(--mut); cursor: pointer; }
+.avx-marks button:hover:not(:disabled) { border-color: #9dbdf7; color: var(--blue-d); }
+.avx-marks button.on, .avx-marks button.on:disabled { background: var(--blue); border-color: var(--blue); color: #fff; cursor: default; opacity: 1; }
+.avx-marks button:disabled:not(.on) { opacity: .4; cursor: not-allowed; }
+.avx-markbar-sep { width: 1px; height: 24px; background: #e9c46a; margin: 0 4px; }
+.avx-markbar .avx-mb-trash, .avx-markbar .avx-mb-del { display: inline-flex; align-items: center; gap: 6px; letter-spacing: 0; font-weight: 700; }
+.avx-markbar .avx-mb-trash { color: #334155; border-color: #cbd5e1; }
+.avx-markbar .avx-mb-del { color: #b91c1c; border-color: #fca5a5; }
+.avx-markbar .avx-mb-del:hover:not(:disabled) { background: #fef2f2; }
+.avx-marks .avx-mk-trash, .avx-marks .avx-mk-del { display: inline-grid; place-items: center; width: 26px; padding: 0; margin-left: 2px; }
+.avx-marks .avx-mk-del { color: #b91c1c; border-color: #fecaca; }
+.avx-marks .avx-mk-del:hover:not(:disabled) { background: #fef2f2; border-color: #f87171; color: #991b1b; }
+
+/* Lead / Customer toggle beside the vault's name dropdown (Printshop, 29 Nov 2026), as in Vault Finalization. */
+.avx-who-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.avx-who { display: inline-flex; padding: 3px; gap: 2px; background: #eef2f8; border: 1px solid var(--b); border-radius: 9px; flex: none; }
+.avx-who button { height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: #43526b; font-size: 13px; font-weight: 600; cursor: pointer; }
+.avx-who button.on { background: var(--blue); color: #fff; }
+.avx-who-wrap .avx-picker { flex: 1 1 200px; }
+
+/* Row ⋯ menu floats over the page so the table's scroll box cannot clip it (owner, 1 Dec 2026). */
+.avx-pop.avx-pop-fixed { position: fixed; left: auto; z-index: 70; max-height: calc(100vh - 16px); overflow-y: auto; }
+
+/* Import Files: drop box and the list of chosen files (owner, 1 Dec 2026: many files at once). */
+.avx-drop { display: grid; justify-items: center; gap: 4px; padding: 18px 12px; border: 2px dashed #c9d3e3; border-radius: 12px; background: #f8fafd; color: #26354f; text-align: center; cursor: pointer; }
+.avx-drop:hover, .avx-drop.on { border-color: var(--blue, #1d5fe8); background: #eef4ff; color: var(--blue, #1d5fe8); }
+.avx-drop b { font-size: 14px; } .avx-drop small { color: #5b6b86; font-size: 12px; }
+.avx-filelist { border: 1px solid #e2e8f2; border-radius: 10px; overflow: hidden; }
+.avx-filelist-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: #f4f7fb; font-size: 13px; }
+.avx-filelist-head button { border: 0; background: none; color: var(--blue, #1d5fe8); font-weight: 600; cursor: pointer; font-size: 13px; }
+.avx-filelist ul { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow-y: auto; }
+.avx-filelist li { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid #eef2f8; font-size: 13px; }
+.avx-filelist li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avx-filelist li small { flex: none; color: #5b6b86; font-size: 12px; }
+.avx-filelist li button { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: #5b6b86; cursor: pointer; }
+.avx-filelist li button:hover { background: #fde8e8; color: #b42318; }
+.avx-filelist li.now { background: #eef4ff; font-weight: 600; }
+.avx-filelist li.done { color: #15803d; }
+
+/* Output Vault → Artworks: Printshop's side panel (owner, 1 Dec 2026). */
+.ov-art .ov-stage { background-color: #fff; background-image: conic-gradient(#e3e7ee 25%, #fff 0 50%, #e3e7ee 0 75%, #fff 0); background-size: 16px 16px; border-bottom: 1px solid var(--b); }
+.ov-art .ov-stage + .avx-zoombar { margin-top: -4px; }
+.ov-art .avx-panel-x { background: #fff; color: var(--ink); box-shadow: 0 1px 6px #0f1d3633; }
+.ov-art .avx-panel-x:hover { background: #eef2f9; }
+.ov-art .ov-timer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 16px; padding: 10px 14px; border-radius: 11px; background: #fff7ed; box-shadow: inset 0 0 0 1px #fed7aa; color: #9a3412; font-size: 13px; }
+.ov-art .ov-timer div { display: grid; gap: 1px; min-width: 0; } .ov-art .ov-timer span { opacity: .8; }
+.ov-art .ov-timer.failed { background: #fef2f2; box-shadow: inset 0 0 0 1px #fecaca; color: #b91c1c; }
+.ov-art .ov-timer-count { font-size: 18px; color: #c2410c; }
+.ov-art .avx-facts { grid-template-columns: 118px minmax(0, 1fr); font-size: 13.5px; }
+.ov-art .avx-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.ov-art .ov-panel-note { margin: 0 18px; font-size: 12px; color: var(--mut); }
+
+/* The Import Files dialog sits outside .avx, so it gets the colour tokens itself; without them the Upload button was white on white (owner, 1 Dec 2026). */
+.avx-modal .avx-ref-save { background: var(--blue); color: #fff; }
+.avx-modal .avx-ref-save:disabled { background: #b9c6dc; color: #fff; }
+.avx-modal .avx-filelist li button { background: none; color: #5b6b86; width: 24px; height: 24px; padding: 0; }
+.avx-modal .avx-filelist li button:hover { background: #fde8e8; color: #b42318; }
+
+/* Details panel = a drawer over the page at every width (owner, 1 Dec 2026): it no longer takes a column,
+   so the search, cards, filters and table keep their full width. ✕, Esc, or a click on the page closes it.
+   The Output Vault keeps its own side column. */
+.avx.with-panel:not(.ov-art) { grid-template-columns: minmax(0, 1fr); }
+.avx:not(.ov-art) > .avx-panel { position: fixed; z-index: 60; top: 0; right: 0; bottom: 0; width: min(460px, 100vw); max-height: none; border: 0; border-left: 1px solid var(--b); border-radius: 0; box-shadow: -18px 0 40px #0f1d3640; animation: avx-drawer-in .18s ease-out; }
+.avx:not(.ov-art) > .avx-panel .avx-stage { border-radius: 0; }
+@keyframes avx-drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }

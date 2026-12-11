@@ -20,6 +20,31 @@ export async function signInWithSso() {
   return user
 }
 
+/**
+ * Browser me para token asli shakhs ka hai ya kisi aur ka — har baar app
+ * khulte waqt mila kar dekho.
+ *
+ * Token localStorage me mahinon reh sakta hai. Pehle SSO sirf tab chalta tha
+ * jab koi token na ho, is liye ek dafa kisi aur ka token aa jata to wo wahin
+ * jam jata. Ab har boot par naya token le lete hain.
+ *
+ * Yeh sirf tab kuch karta hai jab Authentik ke peeche se khula ho; port par
+ * server 403 deta hai aur hum chup chaap purana token rehne dete hain —
+ * kisi ko logout nahi karte.
+ */
+export async function syncSsoIdentity() {
+  try {
+    const { token, user } = await api.post('/api/auth/sso')
+    if (!token || !user) return null
+    setToken(token, true)
+    localStorage.setItem('tcUser', JSON.stringify(user))
+    sessionStorage.removeItem('tcUser')
+    return user
+  } catch {
+    return null
+  }
+}
+
 export function signOut() {
   // best-effort: record the logout on the server before clearing the token (fire-and-forget)
   try { api.post('/api/auth/logout').catch(() => {}) } catch { /* ignore */ }
@@ -39,7 +64,14 @@ export function currentUser() {
 // ---- Permissions (app-level roles) ----
 export const permissions = () => (currentUser()?.permissions || [])
 // '*' = Admin (sab). Warna exact permission string chahiye (page:x · cap:x · validate:section)
-export const can = (perm) => { const p = permissions(); return p.includes('*') || p.includes(perm) }
+// 25 Nov 2026: ye page chabiyan nayi hain. Purana backend (permsModel ke baghair) inhe bhejta hi
+// nahi — tab inhe "mili hui" maano, warna frontend pehle deploy ho to sab ke safhe gum ho jate.
+const NEW_PAGE_KEYS = ['crm360', 'output-vault', 'customer-panel', 'notifications', 'alerts', 'ds-vault', 'design-studio', 'ai-mapping', 'artwork-dedup', 'ai-training', 'payment-link', 'products', 'gs-calculator', 'catalog-admin', 'customers', 'admin'].map((k) => 'page:' + k)
+export const can = (perm) => {
+  const p = permissions()
+  if (p.includes('*') || p.includes(perm)) return true
+  return !currentUser()?.permsModel && NEW_PAGE_KEYS.includes(perm)
+}
 export const isAdmin = () => permissions().includes('*')
 
 // Purane session (jisme permissions save nahi) ko refresh karo — app load par.

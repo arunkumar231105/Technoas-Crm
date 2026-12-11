@@ -8,12 +8,18 @@ import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { ncConfigured, ncUploadAndShare, ncShareLink, ncRemotePath, ncEnsureCustomerFolders, ncEnsureFolder, ncGet, ncList, ncPut, ncMove, ncExists, NC_ROOT } from './nextcloud.js'
 import { classifyImage } from './artwork-classify.js'
+import { classifyImageAI } from './artwork-classify-ai.js'
+import { aiConfigured } from './ai.js'
 
 // Client ke bheje (SRC) images ka NextCloud auto-upload DEFAULT band hai — pehle sab
 // apne-aap references/ me chale jate the (stickers/junk bhi), jise agent ab Files tab se
 // khud SRC/REF/DOCS/TRASH me route karta hai. Hamare bheje mockups (OUT/combo) waise hi
 // jate rahenge. Purana behaviour wapas chahiye to env AUTO_NC_PUSH=1 kar do.
 const AUTO_NC_PUSH = process.env.AUTO_NC_PUSH === '1'
+// 30 Nov 2026 (owner): client files no longer wait in the chat's Files tab — they go straight to
+// the Artwork Vault (references/, …-SRC) and are marked there (Vault "Editing mode"). Only chat
+// stickers stay held, for the auto-classifier's sticker rule to trash. CHAT_FILES_HOLD=1 = old hold.
+const CHAT_FILES_HOLD = process.env.CHAT_FILES_HOLD === '1'
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 3, connectionTimeoutMillis: 20000, query_timeout: 60000 })
 const SRC_SUBFOLDER = 'references'   // customer ke bheje files (source/reference material)
@@ -142,9 +148,36 @@ async function resolveContext(convRef) {
 //   combo/final      -> AW-<CLIENT>-NNNN-CMB   (series: AWCMB-<CLIENT>, alag counter)
 async function nextArtworkNo(clientCode, kind = 'SRC') {
   const code = clientCode || 'UNK00'
-  const prefix = kind === 'OUT' ? 'AWOUT' : kind === 'CMB' ? 'AWCMB' : 'AW'
-  const r = await pool.query(`SELECT app.next_series($1) AS n`, [`${prefix}-${code}`])
-  return `AW-${code}-${String(r.rows[0].n).padStart(4, '0')}-${kind}`
+
+  // Number kis ka hai: design ka, file ka nahi. AW-<CODE>-<NNNN> ek design ki
+  // pehchaan hai aur -SRC/-OUT/-WRK sirf uske marhale. Isliye ek client ke liye
+  // ek hi ginti chalti hai. Pehle SRC, OUT aur CMB ki teen alag gintiyan thin,
+  // jo teenon isi ek naam ki jagah me likhti thin — do alag design ek hi number
+  // par aa sakte the.
+  //
+  // Aur ginti ka faisla akele CRM ka nahi: Design Studio bhi isi client ke liye
+  // number deta hai, aur wo vault me dekh kar sab se bara + 1 leta hai. CRM sirf
+  // apni ginti dekhta tha, isliye peechhe reh gaya — 697 me se 203 clients ke
+  // liye, kul 1,038 number ka faasla. Us halat me agli CRM file ko aisa number
+  // milta jo pehle se kisi aur design ka hai.
+  //
+  // Ab ginti vault se neeche kabhi nahi reh sakti. Purana kuch badla nahi jata:
+  // sirf agla number upar se shuru hota hai.
+  const { rows: [used] } = await pool.query(
+    `SELECT COALESCE(MAX(NULLIF(split_part(artwork_code, '-', 3), '')::int), 0) AS mx
+       FROM artwork_vault_assets
+      WHERE artwork_code LIKE $1
+        AND split_part(artwork_code, '-', 3) ~ '^[0-9]{4}$'`,
+    [`AW-${code}-%`]).catch(() => ({ rows: [{ mx: 0 }] }))   // vault na mile to ginti akeli chalti rahe
+
+  const floor = Number(used?.mx) || 0
+  const { rows: [next] } = await pool.query(
+    `INSERT INTO app.series_counters (key, value) VALUES ($1, $2 + 1)
+       ON CONFLICT (key) DO UPDATE SET value = GREATEST(app.series_counters.value, $2) + 1
+     RETURNING value`,
+    [`AW-${code}`, floor])
+
+  return `AW-${code}-${String(next.value).padStart(4, '0')}-${kind}`
 }
 
 // Ek artwork store karo (dedupe by message_ref). Returns artwork_no ya null.
@@ -159,7 +192,7 @@ export async function storeArtwork({ ref, convRef, url, name }) {
   const artworkNo = await nextArtworkNo(ctx?.client_code, kindForRef(ref))
   // Client-sent (SRC) file: auto-push default OFF -> 'held' (bytes PG me rehte hain preview ke
   // liye; retry-worker 'held' ko chhuta nahi). Hamare bheje (OUT/combo) -> 'pending' -> upload.
-  const holdSrc = !isOut(ref) && !isCombo(ref) && !AUTO_NC_PUSH
+  const holdSrc = !isOut(ref) && !isCombo(ref) && !AUTO_NC_PUSH && (CHAT_FILES_HOLD || /^sticker-/i.test(String(name || '')))
   const status = holdSrc ? 'held' : 'pending'
   const ins = await pool.query(
     `INSERT INTO app.customer_artwork
@@ -393,10 +426,30 @@ async function ncFetchBytes(row) {
   if (cached) return cached
   // routed_sub = manual routing ke baad ka asli subfolder (Artworks/references/Documents);
   // na ho to message_ref se default (references/ ya sent/).
-  const remote = ncRemotePath(row.folder, row.routed_sub || subfolderForRef(row.message_ref), `${row.artwork_no}.${row.file_type || 'jpg'}`)
-  const buf = await ncGet(remote)
-  if (buf) ncCacheSet(row.artwork_no, buf)
-  return buf
+  //
+  // Naam bhi row ka apna (`file_name`) jab us me extension ho: route karte waqt file ka
+  // suffix bucket ke hisaab se badal jata hai (…-SRC.jpg -> …-REF.jpg) lekin `artwork_no`
+  // purana hi rehta hai. Sirf artwork_no se path banane par aisi file kabhi nahi milti thi.
+  //
+  // Magar hamari BHEJI hui file (Artwork button, sent/) Nextcloud par `artwork_no` ke
+  // naam se save hoti hai, jab ke uski row ka `file_name` asli upload ka naam rehta hai
+  // ("mockup-L - ….jpg"). Isliye dono naam aazmao: routed file ka apna naam pehle,
+  // baaki sab ka artwork_no pehle.
+  const byCode = `${row.artwork_no}.${row.file_type || 'jpg'}`
+  const byName = (row.file_name && /\.[A-Za-z0-9]+$/.test(row.file_name)) ? row.file_name : null
+  const names = [...new Set((row.routed_sub ? [byName, byCode] : [byCode, byName]).filter(Boolean))]
+  const sub = row.routed_sub || subfolderForRef(row.message_ref)
+  // Intezar file ke apne naap ke hisab se. 4 MB ka PDF NextCloud se 21-35 second me
+  // aata hai; purana 30 second ka waqt beech me hi kat jata tha aur chat me file
+  // "nahi khulti" thi. Ab har MB par 45 second, kam se kam 30, zyada se zyada 180 —
+  // wahi hadd jo neeche bari final files ke liye pehle se hai.
+  const mb = Number(row.file_size_bytes || 0) / 1048576
+  const waitMs = Math.min(180000, Math.max(30000, Math.round(mb * 45000)))
+  for (const named of names) {
+    const buf = await ncGet(ncRemotePath(row.folder, sub, named), waitMs)
+    if (buf) { ncCacheSet(row.artwork_no, buf); return buf }
+  }
+  return null
 }
 // image_data ho to seedhe do; na ho par NextCloud pe ho to wahan se laa ke do.
 async function withBytes(row) {
@@ -408,7 +461,7 @@ async function withBytes(row) {
 
 export async function getArtworkFile(idOrNo) {
   const r = await pool.query(
-    `SELECT artwork_no, file_type, image_data, folder, message_ref, routed_sub FROM app.customer_artwork
+    `SELECT artwork_no, file_name, file_type, image_data, folder, message_ref, routed_sub, file_size_bytes FROM app.customer_artwork
       WHERE artwork_id::text = $1 OR artwork_no = $1 LIMIT 1`, [String(idOrNo)])
   return withBytes(r.rows[0])
 }
@@ -418,19 +471,52 @@ export async function getArtworkFile(idOrNo) {
 export async function getArtworkFileByName(fileName) {
   // file_name (customer ki bheji, jaise "image-123") YA artwork_no (hamari bheji, "AW-...-OUT") dono match.
   // image_data hone wali row ko pehle (DESC), warna NextCloud-wali row (bytes wahan se aayenge).
+  const name = String(fileName)
   const r = await pool.query(
-    `SELECT artwork_no, file_type, image_data, folder, message_ref, routed_sub FROM app.customer_artwork
+    `SELECT artwork_no, file_name, file_type, image_data, folder, message_ref, routed_sub, file_size_bytes FROM app.customer_artwork
       WHERE (file_name = $1 OR artwork_no = $1)
         AND (image_data IS NOT NULL OR upload_status = 'nextcloud_ok')
-      ORDER BY (image_data IS NOT NULL) DESC, created_at DESC LIMIT 1`, [String(fileName)])
-  return withBytes(r.rows[0])
+      ORDER BY (image_data IS NOT NULL) DESC, created_at DESC LIMIT 1`, [name])
+  if (r.rows[0]) return withBytes(r.rows[0])
+
+  // File ho chuki tasveer naam se nahi milti: Files tab me route karte waqt row ka
+  // file_name "image-123" se badal kar "AW-JJU01-0244-SRC.jpg" ho jata hai, jab ke
+  // chat message me purana hi naam likha rehta hai. Aisi 352 tasveerein Nextcloud
+  // par maujood theen aur phir bhi chat me khali dikh rahi theen.
+  //
+  // Isliye doosri koshish message ke raaste: jis message me ye attachment hai uska
+  // `<id>#<index>` hi row ka message_ref hai. Ye sirf chat wale naamon par chalti
+  // hai (image-/sticker-), aur tabhi jab pehli koshish khali rahe (~90-160 ms).
+  if (!/^(image|sticker)-/i.test(name)) return null
+  const byRef = await pool.query(
+    `SELECT ca.artwork_no, ca.file_name, ca.file_type, ca.image_data, ca.folder, ca.message_ref, ca.routed_sub, ca.file_size_bytes
+       FROM app.messages m
+       CROSS JOIN LATERAL jsonb_array_elements(
+         CASE WHEN jsonb_typeof(m.attachments) = 'array' THEN m.attachments ELSE '[]'::jsonb END
+       ) WITH ORDINALITY att(value, ord)
+       JOIN app.customer_artwork ca ON ca.message_ref = (m.extra->>'id') || '#' || (att.ord - 1)
+      WHERE m.attachments::text LIKE '%' || $1 || '%'
+        AND att.value->>'name' = $1
+        AND (ca.image_data IS NOT NULL OR ca.upload_status = 'nextcloud_ok')
+      ORDER BY (ca.image_data IS NOT NULL) DESC
+      LIMIT 1`, [name])
+  return withBytes(byRef.rows[0])
 }
 
 // ── Files tab: client-sent files review + manual routing ───────────────────
 // Agent har client-bheji file ka preview dekh kar dropdown se decide karta hai ki wo
 // NextCloud me kahan jaye. Dropdown -> asli NextCloud subfolder ka mapping:
-const BUCKET_SUB = { SRC: 'Artworks', REF: 'references', DOCS: 'Documents' }
-const BUCKETS = ['SRC', 'REF', 'DOCS', 'TRASH']
+// SRC aur REF dono aayi hui cheezein hain — jo customer ne bheja. Kaam hum
+// Artworks me karte hain (WRK). Design Studio hamesha se yahi maanta tha aur
+// SRC ko references me rakhta tha, magar CRM usay Artworks me rakhta raha, to
+// ek hi qism ki file do jagah girti thi: 3,642 references me aur 178 Artworks
+// me. Ab dono ek baat kehte hain.
+const BUCKET_SUB = { SRC: 'references', REF: 'references', DOCS: 'Documents' }
+// RECEIVED = jo order customer se mil chuka / de diya gaya. Ye Leads 2.0 ke andar
+// nahi jaata: iska apna top-level folder hai, aur uske andar har customer ka apna.
+//   receive_customer_orders/<customer folder>/<file>
+const RECEIVED_ROOT = 'receive_customer_orders'
+const BUCKETS = ['SRC', 'REF', 'DOCS', 'RECEIVED', 'TRASH']
 
 // conv.id (uuid ya legacy) -> asli conversation uuid
 async function resolveConvId(convRef) {
@@ -448,13 +534,23 @@ async function resolveConvId(convRef) {
 export async function listClientFiles(convRef) {
   const cid = await resolveConvId(convRef)
   if (!cid) return []
+  // Customer ki saari tasveerein, chahe kisi bhi chat me aayi hon. Ek hi
+  // customer ki do chat aam baat hai (purani band + nayi khuli, ya Messenger
+  // aur Instagram alag), aur agent ke liye wo ek hi shakhs hai.
+  const cust = (await pool.query(
+    `SELECT customer_id FROM app.conversations WHERE conversation_id = $1 LIMIT 1`, [cid]
+  )).rows[0]?.customer_id || null
+
+  // `message_ref` wali shart: hamare apne bheje hue mockup/combo yahan nahi
+  // aate — ye tab customer ke bheje hue maal ki hai.
+  // TRASH nahi aati: wo agent ka faisla hai ke ye kaam ki nahi.
   const r = await pool.query(
-    `SELECT artwork_no, file_name, file_type, created_at, routed_bucket
+    `SELECT artwork_no, file_name, file_type, created_at, routed_bucket, source_url
        FROM app.customer_artwork
-      WHERE conversation_id = $1
+      WHERE ${cust ? 'customer_id = $1' : 'conversation_id = $1'}
         AND message_ref NOT LIKE 'out:%' AND message_ref NOT LIKE 'combo:%'
-        AND upload_status = 'held'
-      ORDER BY created_at DESC LIMIT 300`, [cid])
+        AND (routed_bucket IS NULL OR routed_bucket <> 'TRASH')
+      ORDER BY created_at DESC LIMIT 300`, [cust || cid])
   return r.rows.map((x) => ({
     artwork_no: x.artwork_no,
     name: x.file_name || x.artwork_no,   // preview key
@@ -462,6 +558,10 @@ export async function listClientFiles(convRef) {
     ext: x.file_type || 'jpg',
     time: x.created_at,
     bucket: x.routed_bucket || null,
+    // Agar PG wali copy kisi wajah se na dikhe to preview asli pate par gir sake.
+    // Iske bina card seedha "Image not available" par chala jata tha, jabki file
+    // hamare paas maujood hoti thi.
+    url: x.source_url || null,
   }))
 }
 
@@ -494,6 +594,24 @@ export async function routeFile({ artworkNo, name, bucket, by }) {
   const curSub = row.routed_sub || subfolderForRef(row.message_ref)
   const curPath = ncRemotePath(row.folder, curSub, curFileName)   // NC_ROOT/<folder>/<sub>/<file>
   const rootParts = NC_ROOT.split('/').filter(Boolean)
+
+  // RECEIVED -> receive_customer_orders/<customer>/<file>
+  // TRASH ki tarah Leads 2.0 ke bahar, par file ka naam badalne ke bajaye customer
+  // ka apna folder banta hai — taaki ek nazar me dikhe kis customer ka kya mila.
+  if (bucket === 'RECEIVED') {
+    await ncEnsureFolder([RECEIVED_ROOT, row.folder])
+    const target = `${RECEIVED_ROOT}/${row.folder}/${curFileName}`
+    const ok = row.has_bytes
+      ? await ncPut(target, row.image_data)
+      : (await ncMove(curPath, target) || await ncExists(target))
+    if (!ok) throw new Error(`received move failed (${curFileName})`)
+    await pool.query(
+      `UPDATE app.customer_artwork SET routed_bucket='RECEIVED', routed_sub=$3, routed_at=now(),
+              routed_by=$2, upload_status='nextcloud_ok' WHERE artwork_id=$1`,
+      [row.artwork_id, by || null, `${RECEIVED_ROOT}/${row.folder}`])
+    ncCache.delete(row.artwork_no)
+    return { ok: true, bucket, remote: target }
+  }
 
   // TRASH -> top-level `trash/` folder (Leads 2.0 ke bahar), file naam client-prefixed.
   if (bucket === 'TRASH') {
@@ -547,10 +665,16 @@ export async function routeFile({ artworkNo, name, bucket, by }) {
 //   2) high-confidence complete artwork → auto-file to SRC (Artworks)
 //   3) anything else → save a SUGGESTION only; the agent confirms in the Files tab
 //      (never auto-misfiles). `notify` (from index.js) pings the chat for review.
+// Kitne yaqeen par bina pooche file karein. 0.80 is liye ke model ko saaf
+// kaha gaya hai: do khaane bahas-talab hon to 0.7 se neeche raho.
+const AI_AUTO_AT = 0.80
+let aiFails = 0, aiPausedTill = 0
+const aiUsable = () => aiConfigured() && Date.now() >= aiPausedTill
+
 export async function classifyNewArtworks(notify, limit = 8) {
   if (!ncConfigured()) return { done: 0 }
   const { rows } = await pool.query(
-    `SELECT artwork_id, artwork_no, conversation_id, image_data
+    `SELECT artwork_id, artwork_no, conversation_id, file_name, image_data
        FROM app.customer_artwork
       WHERE routed_bucket IS NULL AND classified_at IS NULL AND image_data IS NOT NULL
       ORDER BY created_at DESC LIMIT $1`, [limit])
@@ -561,11 +685,24 @@ export async function classifyNewArtworks(notify, limit = 8) {
       const sha = createHash('sha256').update(r.image_data).digest('hex')
       const mem = (await pool.query(`SELECT bucket FROM app.artwork_route_memory WHERE sha256=$1`, [sha])).rows[0]
       if (mem) { decided = mem.bucket; reason = 'seen before (memory)' }
-      else {
-        const c = await classifyImage(r.image_data)
+      // Meta khud batata hai ke ye sticker hai. Agent ki chhanti me 87 sticker
+      // TRASH me gaye aur SRC/REF/DOCS me ek bhi nahi — is liye ye pakka hai.
+      else if (/^sticker-/i.test(String(r.file_name || ''))) { decided = 'TRASH'; reason = 'chat sticker' }
+      else if (aiUsable()) {
+        const c = await classifyImageAI(r.image_data)
+        if (/AI error/.test(c.reason || '')) {
+          if (++aiFails >= 5) { aiPausedTill = Date.now() + 10 * 60 * 1000; aiFails = 0 }
+        } else aiFails = 0
         suggestion = c.type === 'UNSURE' ? null : c.type
         reason = c.reason
-        if (c.type === 'SRC' && c.confidence >= 0.85) decided = 'SRC'   // only auto-file near-certain artwork
+        if (c.type !== 'UNSURE' && c.confidence >= AI_AUTO_AT) decided = c.type
+      } else {
+        // Dekhne wala model na ho to sirf mashwara. Pixel ginti par bina pooche
+        // file karna naap kar dekha ja chuka hai: agent ki phenki hui 40 me se
+        // 26 ko ye "SRC" kehta hai. Mashwara dena theek hai, file karna nahi.
+        const c = await classifyImage(r.image_data)
+        suggestion = c.type === 'UNSURE' ? null : c.type
+        reason = `${c.reason} (pixels only — AI off)`
       }
     } catch (e) { reason = 'classify error: ' + e.message }
 
@@ -590,6 +727,25 @@ export function startAutoClassifier(notify, intervalMs = 45 * 1000) {
 // ── Lead Artwork panel — a customer's FINAL artworks from NextCloud + thumbnails ──
 const LA_IMG = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i
 const isFinalName = (n) => /fnla|final|fnl|cmb/i.test(n)
+
+// Design Studio jo banata hai wo customer ke folder me alag-alag jagah jaata hai:
+// Artwork Editor -> Artworks, Mockup Preview -> Mockups, Gang Sheet -> Gangsheets.
+// CRM pehle sirf Artworks padhta tha, isliye mockup aur gang sheet yahan kabhi
+// nazar nahi aate the.
+const LA_SUBS = ['Artworks', 'Mockups', 'Gangsheets', 'references']
+
+// Thumbnail sirf in folders ke liye banate hain. references me hazaron source
+// files hain; un sab ke thumbnail ek saath maangna NextCloud par wahi bojh dal
+// deta jo pehle backend ko bitha chuka hai. Jo pehle se bane hue hain wo phir
+// bhi dikhte hain — ye sirf naye banane par pabandi hai.
+const LA_THUMB_SUBS = new Set(['Artworks', 'Mockups', 'Gangsheets'])
+
+// Naam ka aakhri hissa hi marhala batata hai: AW-<CODE>-<NNNN>-<TYPE><VV>.
+// Version ka number hata kar sirf qism bachti hai (WRK01 -> WRK).
+function stageOf(fileName) {
+  const m = String(fileName || '').replace(/\.[^.]+$/, '').match(/-([A-Z]+?)(\d{1,2})?$/i)
+  return m ? m[1].toUpperCase() : ''
+}
 // Thumbnails chhoti (~30KB) hain par NextCloud ka round-trip slow (~1.3s), isliye
 // unhe der tak aur zyada tadaad me memory me rakho — dobara kholne par turant.
 const laThumbCache = new Map()   // folder|file -> { buf, at }
@@ -639,19 +795,31 @@ export async function leadArtworks(convRef) {
   const hit = laListCache.get(folder)
   if (hit && Date.now() - hit.at < LA_LIST_TTL) return { folder, artworks: hit.artworks }
 
-  // Teeno NextCloud calls SAATH me — ek-ke-baad-ek karne par ~3.5s lag jaate the.
-  const [entries, thumbEntries, meta] = await Promise.all([
-    ncList(`${NC_ROOT}/${folder}/Artworks`),
+  // Saare NextCloud calls SAATH me — ek-ke-baad-ek karne par ~3.5s lag jaate the.
+  const [subLists, thumbEntries, meta] = await Promise.all([
+    Promise.all(LA_SUBS.map((sub) => ncList(`${NC_ROOT}/${folder}/${sub}`))),
     ncList(`${NC_ROOT}/${folder}/Thumbnails`),
     readThumbMeta(folder),
   ])
-  const imgs = entries.filter((e) => !e.isDir && LA_IMG.test(e.name))
+
+  // Ek hi naam do folder me mile to pehla jeetta hai — warna panel me wahi file
+  // do baar dikhti.
+  const seen = new Set()
+  const imgs = []
+  LA_SUBS.forEach((sub, i) => {
+    for (const e of subLists[i]) {
+      if (e.isDir || !LA_IMG.test(e.name) || seen.has(e.name)) continue
+      seen.add(e.name)
+      imgs.push({ ...e, sub })
+    }
+  })
   imgs.sort((a, b) => (isFinalName(b.name) - isFinalName(a.name)) || a.name.localeCompare(b.name))
   const thumbs = new Set(thumbEntries.map((e) => e.name))
   const artworks = imgs.map((e) => {
     const m = meta[e.name] || {}
     return {
       name: e.name, final: isFinalName(e.name),
+      stage: stageOf(e.name), sub: e.sub,
       artwork_no: e.name.replace(/\.[^.]+$/, ''),
       thumb_name: thumbNameOf(e.name),                  // <base>-THUMB.jpg — yahi file panel me dikhti hai
       has_thumb: thumbs.has(thumbNameOf(e.name)),
@@ -662,7 +830,7 @@ export async function leadArtworks(convRef) {
     }
   })
   laListCache.set(folder, { at: Date.now(), artworks })
-  const missing = artworks.filter((a) => !a.has_thumb).map((a) => a.name)
+  const missing = artworks.filter((a) => !a.has_thumb && LA_THUMB_SUBS.has(a.sub)).map((a) => a.name)
   if (missing.length) ensureThumbsInBackground(folder, missing)   // fire-and-forget
   for (const a of artworks) {                                     // ready thumbs ko memory me garam karo
     if (a.has_thumb) leadArtworkThumb(folder, a.name, { build: false }).catch(() => {})
@@ -694,6 +862,42 @@ function ensureThumbsInBackground(folder, files) {
 //   build=false (endpoint path): only serve an already-made thumbnail; never do the
 //     slow (15-40s) build inside a request — that leaves the browser <img> hanging.
 //   build=true  (background job): build from the original + save the THUMB file.
+// Bara kar ke dekhne wala render (1600px). Thumbnail chhoti hai aur asli file
+// bohat bari; ye beech ka hai. Memory me thori der — ek hi tasveer baar baar
+// kholne par NextCloud se dobara nahi utarti.
+const laWebCache = new Map()      // folder|file -> { buf, mime, at }
+const LA_WEB_TTL = 30 * 60 * 1000, LA_WEB_MAX = 40
+export async function leadArtworkWeb(folder, file) {
+  if (!ncConfigured() || !safeSeg(folder) || !safeSeg(file)) return null
+  const key = `${folder}|${file}`
+  const c = laWebCache.get(key)
+  if (c && Date.now() - c.at < LA_WEB_TTL) { laWebCache.delete(key); laWebCache.set(key, c); return c }
+
+  let bytes = null
+  for (const sub of LA_SUBS) {
+    bytes = await ncGet(ncRemotePath(folder, sub, file), 180000)
+    if (bytes) break
+  }
+  if (!bytes) return null
+
+  let out
+  try {
+    const img = sharp(bytes, { failOn: 'none', limitInputPixels: 0 })
+    const meta = await img.metadata()
+    // Shafaaf rehne do — safed bhar dene se agent ko background ka pata hi na chale.
+    const keepAlpha = meta.hasAlpha && meta.format === 'png'
+    const buf = await img.resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
+      [keepAlpha ? 'png' : 'jpeg'](keepAlpha ? { compressionLevel: 8 } : { quality: 84 })
+      .toBuffer()
+    out = { buf, mime: keepAlpha ? 'image/png' : 'image/jpeg', at: Date.now() }
+  } catch {
+    out = { buf: bytes, mime: 'application/octet-stream', at: Date.now() }   // jo mila wahi bhej do
+  }
+  laWebCache.set(key, out)
+  while (laWebCache.size > LA_WEB_MAX) laWebCache.delete(laWebCache.keys().next().value)
+  return out
+}
+
 export async function leadArtworkThumb(folder, file, { build = true } = {}) {
   if (!ncConfigured() || !safeSeg(folder) || !safeSeg(file)) return null
   const key = `${folder}|${file}`
@@ -713,7 +917,13 @@ export async function leadArtworkThumb(folder, file, { build = true } = {}) {
 
   if (laBuilding.has(key)) return laBuilding.get(key)  // a build is already running — reuse it
   const p = (async () => {
-    const bytes = await ncGet(ncRemotePath(folder, 'Artworks', file), 180000)   // big finals: long timeout
+    // File Artworks, Mockups ya Gangsheets — kisi me bhi ho sakti hai. Endpoint
+    // ko sirf naam pata hota hai, isliye teenon dekh lo; pehli jo mile wahi hai.
+    let bytes = null
+    for (const sub of LA_SUBS) {
+      bytes = await ncGet(ncRemotePath(folder, sub, file), 180000)   // big finals: long timeout
+      if (bytes) break
+    }
     if (!bytes) return null
     let buf, thumbInfo = null, dims = null
     try {
@@ -794,12 +1004,24 @@ export const safeVaultPath = (p) => {
   return s.startsWith(NC_PREFIX) && !s.includes('..') && s.indexOf(BACKSLASH) === -1 ? s : null
 }
 
-async function vaultRender(path, max, quality) {
+// keepAlpha: jo tasveer CUSTOMER ko jaati hai us ke liye.
+//
+// Cutout artwork ka background shafaaf hota hai. JPEG me shafaaf pixel hota hi
+// nahi, isliye usay safed bhar kar bheja jaata tha — customer ko design ke
+// peeche safed daba dikhta, aur DTF me wahi daba chhap jaata. Grid ka thumbnail
+// phir bhi JPEG rehta hai: wo safed panel par baithta hai aur halka rehna
+// chahiye.
+//
+// Har PNG ko PNG bhejna bhi theek nahi — jo pehle se thos hai wo JPEG me chand
+// sau KB ka hai aur PNG me kai MB. Isliye faisla channel se nahi, asal pixel se
+// hota hai: sharp ka isOpaque batata hai ke koi pixel waqai shafaaf hai bhi ya
+// nahi.
+async function vaultRender(path, max, quality, keepAlpha = false) {
   const p = safeVaultPath(path)
   if (!p || !ncConfigured()) return null
   const key = `${p}|${max}`
   const c = vaCache.get(key)
-  if (c && Date.now() - c.at < VA_TTL) { vaCache.delete(key); vaCache.set(key, c); return c.buf }
+  if (c && Date.now() - c.at < VA_TTL) { vaCache.delete(key); vaCache.set(key, c); return c }
   if (vaInflight.has(key)) return vaInflight.get(key)
 
   const job = (async () => {
@@ -808,29 +1030,47 @@ async function vaultRender(path, max, quality) {
       const m = /^(.*)\/Artworks\/([^/]+)$/.exec(p)
       if (m) {
         const saved = await ncGet(`${m[1]}/Thumbnails/${thumbNameOf(m[2])}`, 20000)
-        if (saved) return saved
+        if (saved) return { buf: saved, mime: 'image/jpeg' }
       }
     }
     const bytes = await ncGet(p, 180000)
     if (!bytes) return null
     try {
-      return await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
-        .resize(max, max, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality }).toBuffer()
+      if (keepAlpha) {
+        let seeThrough = false
+        try {
+          const st = await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).stats()
+          seeThrough = st.isOpaque === false
+        } catch { /* padha na ja saka -> JPEG hi sahi, purana bartav */ }
+        if (seeThrough) {
+          return {
+            buf: await sharp(bytes, { failOn: 'none', limitInputPixels: 0 })
+              .resize(max, max, { fit: 'inside', withoutEnlargement: true })
+              .png({ compressionLevel: 9, palette: true }).toBuffer(),
+            mime: 'image/png',
+          }
+        }
+      }
+      return {
+        buf: await sharp(bytes, { failOn: 'none', limitInputPixels: 0 }).flatten({ background: '#ffffff' })
+          .resize(max, max, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality }).toBuffer(),
+        mime: 'image/jpeg',
+      }
     } catch { return null }
   })()
   vaInflight.set(key, job)
   try {
-    const buf = await job
-    if (buf) {
-      vaCache.set(key, { buf, at: Date.now() })
+    const out = await job
+    if (out?.buf) {
+      vaCache.set(key, { ...out, at: Date.now() })
       while (vaCache.size > VA_MAX) vaCache.delete(vaCache.keys().next().value)
     }
-    return buf
+    return out
   } finally { vaInflight.delete(key) }
 }
 
-export const vaultThumb = (path) => vaultRender(path, 360, 72)     // picker grid
-export const vaultWeb = (path) => vaultRender(path, 1600, 85)      // customer ko bhejne ke liye
+export const vaultThumb = (path) => vaultRender(path, 360, 72)            // picker grid
+export const vaultWeb = (path) => vaultRender(path, 1600, 85, true)      // customer ko bhejne ke liye
 
 // Conversation -> uska NextCloud client folder (vault query ke liye).
 export async function folderForConversation(convRef) {

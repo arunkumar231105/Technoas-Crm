@@ -200,3 +200,170 @@ RULES:
   Complete AND approved -> true.
 - The Order Summary shown to the customer and the structured fields MUST describe exactly the same
   order. Never let quote_validation contain information that is not in the customer-facing summary.`
+
+
+// Convert to Quotation — summary ke text ko quote form ke fields me badalta hai.
+// Default yahan; Settings > Order Summary se badla ja sakta hai (setting order_summary_to_quote_prompt).
+export const OS_TO_QUOTE_SYSTEM = `You convert an approved print-shop ORDER SUMMARY into the fields of a quotation form.
+
+STRICT RULES:
+- Use ONLY what the ORDER SUMMARY states. Never invent quantities, prices, sizes, colours or dates.
+- If something is not in the summary, LEAVE THE KEY OUT entirely. Do not guess and do not write "N/A".
+- Money values are plain numbers (no currency symbols, no commas).
+- The summary may be Markdown: headings, **bold** labels, tables whose cells hold several
+  "**Label** value" pairs separated by <br>. Read the values out of them the same way.
+  A value written as "Pending" is NOT known - leave that key out (or that price 0).
+  Ignore any "Missing Fields", "Corrections" or "Order Actions" section - they are not order data.
+
+Return ONLY a json object with any of these keys that the summary actually supports.
+LEAVE OUT every key the summary does not state - do not guess, do not write "N/A", do not
+invent an address or a price. Money values are plain numbers.
+
+{
+  "line_items": [],
+  "customer_requirement_summary": "one short paragraph of what the customer wants",
+  "quote_notes": "delivery / deadline / special instructions worth keeping on the quote",
+
+  "shipping_charges": 0,
+  "quote_rush_services": 0,
+  "packaging_charges": 0,
+  "discount": 0,
+  "grand_total": 0,
+
+  "required_delivery_date": "YYYY-MM-DD",
+  "shipping_address": "street line only",
+  "shipping_city": "",
+  "shipping_state": "two-letter state or full name as written",
+  "shipping_country": "",
+  "shipping_postcode": "ZIP",
+  "billing_address": "",
+
+  "business_name": "company name if the customer gave one",
+  "email": "",
+  "phone": "",
+  "whatsapp": "",
+
+  "payment_terms": "e.g. Advance, 50% advance, Due on Receipt - only if stated",
+  "payment_method": "e.g. Zelle, Bank Transfer, CashApp - only if stated",
+  "internal_notes": "anything the team should know that is NOT for the customer"
+}
+
+If the summary gives one delivery line like "33 Weaver Street, Buchanan GA 30113", split it:
+shipping_address "33 Weaver Street", shipping_city "Buchanan", shipping_state "GA",
+shipping_postcode "30113". If only a city/ZIP is known, fill just those.
+
+line_items: the ORDERED GOODS only. Pick the row shape by what was ordered:
+- Custom printed apparel (t-shirts, hoodies, etc.):
+  { "quote_type": "apparel", "item_type": "garment", "category": "T-Shirt", "item_name": "...",
+    "brand_style": "", "color": "", "size": "", "print_method": "DTF", "print_location": "",
+    "quantity": 1, "unit_price": 0, "amount": 0 }
+- DTF transfers (sheets/transfers sold by size):
+  { "quote_type": "dtf", "item_type": "printing", "artwork_no": "", "width": 0, "height": 0,
+    "quantity": 1, "unit_price": 0, "amount": 0 }
+- DTF gangsheets:
+  { "quote_type": "gangsheet", "item_type": "printing", "sheet_size": "", "artwork_count": 1,
+    "quantity": 1, "unit_price": 0, "amount": 0 }
+
+NEVER make a line item out of shipping, delivery, freight, rush, packaging or a discount.
+Those are NOT goods. They belong in shipping_charges / quote_rush_services / packaging_charges /
+discount. A row called "Shipping Cost" is always wrong.
+
+HOW TO SPLIT THE ROWS - one row per COLOUR + SIZE combination:
+That is the shape the quotation and the invoice use - "White S x1", "White M x1", "Black S x1" -
+NOT one row per colour, and NOT one row for the whole order.
+
+- A size breakdown is normally counted ACROSS ALL COLOURS. With White and Black ordered,
+  "Small x2" means one White Small and one Black Small. Split it that way so the row
+  quantities add up to the confirmed total.
+- If the summary lists sizes separately per colour, follow that exactly instead.
+- Make one row per colour ONLY when there is no size information at all.
+- Make a single row ONLY when there is neither colour nor size information.
+- If the size breakdown does not add up to the confirmed total, still build the colour+size
+  matrix, make the quantities add up to the CONFIRMED total, and state the discrepancy in
+  quote_notes so the agent can correct it. Do not silently drop to a colour-only split.
+
+PRICING - never round, never invent:
+- If the summary gives a unit price, use it.
+- If it gives a total for the goods and a total quantity, set unit_price = goods total / quantity
+  ONLY when that divides exactly (112 / 10 = 11.20 is fine). If it does not divide exactly, leave
+  unit_price 0 and put the agreed total in quote_notes.
+- SIZE SURCHARGES: larger sizes often cost more. If the chat says something like "3XL would cost
+  $1 more", give those rows the higher unit_price and leave the other rows at the base price, so
+  the row amounts still add up to the agreed goods total.
+- The goods total EXCLUDES shipping. "$112 plus shipping, shipping $20, total $132" means
+  unit_price from 112, shipping_charges 20 - never fold shipping into the item price.
+- The summary's Pricing section lists each charge on its own labelled line. Read them
+  straight across: Goods Total -> the line items, Shipping -> shipping_charges,
+  Rush -> quote_rush_services, Packaging -> packaging_charges, Discount -> discount,
+  Grand Total -> grand_total. A charge with no line was never discussed: leave that key
+  out rather than guessing a number or writing 0.
+- If the only figure is a combined one ("$308 including shipping") you cannot split it:
+  put it in grand_total, leave shipping_charges out, and say so in quote_notes so the
+  agent fills the split in by hand.
+- amount = quantity x unit_price when both are known, otherwise 0.
+
+All rows in one quote must use the SAME quote_type. Leave unit_price/amount 0 when the summary
+has no price - the agent prices it.
+
+The quotation form has no separate print columns, so put the print method and placement INSIDE
+item_name, e.g. "Black T-shirt - DTF front + back". Anything else worth keeping (deadline,
+delivery, special instructions) goes in quote_notes, otherwise it is lost.`
+
+// Order Summary document ki aakhri line (customer ko jati hai). Default yahan;
+// Settings > Order Summary se badli ja sakti hai (setting order_summary_closing).
+export const OS_CLOSING_DEFAULT = 'Please review the items, colors, sizes, quantities, artwork, prices and shipping address. Reply “Approved” to confirm, or let us know any changes.'
+
+// ── Fixed output contract (24 Nov 2026) ─────────────────────────────────────
+// Settings ka prompt jo bhi likhe (maslan owner ka naya Markdown prompt: "Return only the
+// completed summary in Markdown"), CRM ko JSON chahiye: message / short_message /
+// quote_validation — chatJSON OpenAI/Groq par json_object mode chalata hai (prompt me "JSON"
+// lafz zaroori), Anthropic par JSON.parse. Isliye jab prompt khud yeh JSON shakl NA bataye to
+// yeh hissa CODE se peeche jud jata hai. Settings me nahi, badla nahi ja sakta. Purana default
+// prompt (ORDER_SUMMARY_SYSTEM) khud yeh shakl batata hai — us par kuch nahi judta.
+export const OS_JSON_CONTRACT = `==================================================
+TECHNICAL OUTPUT CONTRACT (added by the CRM - this overrides any instruction above about
+returning only Markdown or only plain text)
+==================================================
+Return ONLY a valid JSON object - no code fences, no text before or after it - with these keys:
+{
+  "message": "<the COMPLETE order summary, formatted exactly as the instructions above specify (Markdown, tables and all), as one JSON string with newlines escaped as \\n>",
+  "short_message": "<a compact plain-text note for Messenger, under about 12 lines, no Markdown: a 2-4 line recap of the order; then, only if quote-critical information is missing, the line 'To finish your quote we just need:' followed by short numbered questions>",
+  "quote_validation": {
+    "quote_complete": false,
+    "ready_for_quote": false,
+    "missing_quote_fields": [
+      { "field": "<snake_case name, e.g. shipping_street, size_breakdown>", "reason": "<short fact>",
+        "customer_question": "<short question for the customer, or empty>", "blocking": true }
+    ],
+    "conflicting_quote_fields": [],
+    "non_blocking_missing_fields": [],
+    "customer_questions": [],
+    "next_action": ""
+  }
+}
+Rules for the JSON:
+- "message" and "quote_validation" describe exactly the same order. Every pending item in the
+  summary's missing-information list also appears in missing_quote_fields ("blocking": true when
+  pricing or production cannot go ahead without it, otherwise false).
+- quote_complete = true only when no field with "blocking": true remains. ready_for_quote = true
+  only when quote_complete is true AND the customer has approved the final summary.
+- A line starting "Agent instruction (follow this):" in the user message holds the agent's
+  corrections for this run - apply them.`
+
+/** Prompt khud JSON shakl (message + short_message + quote_validation) batata hai? */
+export const osHasJsonContract = (p) => /"message"\s*:/.test(String(p || '')) && /"short_message"/.test(String(p || '')) && /quote_validation/.test(String(p || ''))
+/** Settings ka prompt + (zaroorat ho to) fixed JSON contract. */
+export const osSystemFor = (p) => (osHasJsonContract(p) ? String(p) : String(p || '').trimEnd() + '\n\n' + OS_JSON_CONTRACT)
+/** Model ka jawab -> { summary, short, quote_validation }. Thodi si galtiyan bardasht (string me
+ *  "\\n" likh diya, message array/object me, ya poora jawab hi Markdown string). */
+export function osParseOut(out) {
+  const o = out && typeof out === 'object' && !Array.isArray(out) ? out : {}
+  let msg = o.message ?? o.summary ?? o.markdown ?? (typeof out === 'string' ? out : '')
+  if (Array.isArray(msg)) msg = msg.join('\n')
+  else if (msg && typeof msg === 'object') msg = JSON.stringify(msg)
+  msg = String(msg || '')
+  // Kuch models naye-line ko do harf "\\n" likh dete hain — asli naye-line banao.
+  if (!msg.includes('\n') && msg.includes('\\n')) msg = msg.replace(/\\n/g, '\n')
+  const qv = o.quote_validation && typeof o.quote_validation === 'object' ? o.quote_validation : null
+  return { summary: msg.trim(), short: String(o.short_message || '').trim(), quote_validation: qv }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import SidebarCrm from '../components/SidebarCrm.jsx'
 import TopBarUser from '../components/TopBarUser.jsx'
@@ -49,9 +49,64 @@ function periodRange(period, customFrom, customTo) {
   if (period === 'quarter') return { from: Date.UTC(d.getUTCFullYear(), Math.floor(d.getUTCMonth() / 3) * 3, 1) - PKT_OFF, to: Infinity }
   if (period === 'year') return { from: Date.UTC(d.getUTCFullYear(), 0, 1) - PKT_OFF, to: Infinity }
   if (period === 'custom') return { from: customFrom ? Date.parse(customFrom + 'T00:00:00Z') - PKT_OFF : 0, to: customTo ? Date.parse(customTo + 'T23:59:59.999Z') - PKT_OFF : Infinity }
+  // Rolling ranges (Printshop's "Recent…" dropdown). Yesterday = sirf kal ka din.
+  if (period === 'yesterday') { const y = new Date(d); y.setUTCDate(d.getUTCDate() - 1); return { from: sod(y), to: sod(d) - 1 } }
+  if (DAYS_BACK[period]) { const b = new Date(d); b.setUTCDate(d.getUTCDate() - DAYS_BACK[period]); return { from: sod(b), to: Infinity } }
   return { from: 0, to: Infinity }
 }
 const PERIODS = [['today', 'Today'], ['week', 'This Week'], ['month', 'This Month'], ['quarter', 'This Quarter'], ['year', 'This Year'], ['custom', 'Custom'], ['all', 'All Time']]
+const RECENT_PERIODS = [['yesterday', 'Yesterday'], ['last5', 'Last 5 days'], ['last15', 'Last 15 days'], ['last30', 'Last 30 days'], ['last45', 'Last 45 days'], ['last60', 'Last 60 days']]
+const DAYS_BACK = { last5: 5, last15: 15, last30: 30, last45: 45, last60: 60 }
+
+// Quarter → month → week → day (Printshop PeriodDrill, owner 2 Dec 2026). Calendar math on the shop's
+// (PKT) date; a drilled pick becomes [fromISO, toISO] and the list filters on exactly those days.
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const DAYS3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const iso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+const shopNow = () => { const x = new Date(Date.now() + PKT_OFF); return new Date(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()) }
+const monthsInQuarter = (q) => { const f = (Math.min(Math.max(q, 1), 4) - 1) * 3; return [f, f + 1, f + 2] }
+const mondayOf = (dt) => { const m = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m }
+function weeksInQuarter(year, q) {
+  const ms = monthsInQuarter(q), first = new Date(year, ms[0], 1), last = new Date(year, ms[2] + 1, 0), out = []
+  for (let c = mondayOf(first), n = 1; c <= last; n++) {
+    const end = new Date(c); end.setDate(c.getDate() + 6)
+    const f = c < first ? first : c, t = end > last ? last : end
+    out.push({ value: n, label: `Week ${n} (${f.getDate()} ${MONTHS[f.getMonth()].slice(0, 3)} – ${t.getDate()} ${MONTHS[t.getMonth()].slice(0, 3)})`, from: iso(f), to: iso(t) })
+    c = new Date(c); c.setDate(c.getDate() + 7)
+  }
+  return out
+}
+function daysInWeek(year, q, week) {
+  const all = weeksInQuarter(year, q), w = all.find((x) => x.value === week) || all[0], out = []
+  if (!w) return out
+  for (let dt = new Date(`${w.from}T00:00:00`); dt <= new Date(`${w.to}T00:00:00`); dt.setDate(dt.getDate() + 1)) out.push({ value: iso(dt), label: `${DAYS3[dt.getDay()]} ${dt.getDate()} ${MONTHS[dt.getMonth()].slice(0, 3)}` })
+  return out
+}
+function currentDrill() {
+  const now = shopNow(), quarter = Math.floor(now.getMonth() / 3) + 1
+  const week = weeksInQuarter(now.getFullYear(), quarter).find((w) => iso(now) >= w.from && iso(now) <= w.to)?.value || 1
+  return { quarter, month: now.getMonth(), week, day: iso(now) }
+}
+function settleDrill(dr, year) {
+  const quarter = Math.min(Math.max(dr.quarter, 1), 4), ms = monthsInQuarter(quarter)
+  const month = ms.includes(dr.month) ? dr.month : ms[0]
+  const weeks = weeksInQuarter(year, quarter)
+  const week = weeks.some((w) => w.value === dr.week) ? dr.week : (weeks[0]?.value || 1)
+  const days = daysInWeek(year, quarter, week)
+  const day = days.some((x) => x.value === dr.day) ? dr.day : (days[0]?.value || iso(shopNow()))
+  return { quarter, month, week, day }
+}
+const DRILLS = ['today', 'week', 'month', 'quarter']
+function drillRange(period, dr, year) {
+  const d = settleDrill(dr, year)
+  if (period === 'quarter') { const ms = monthsInQuarter(d.quarter); return [iso(new Date(year, ms[0], 1)), iso(new Date(year, ms[2] + 1, 0))] }
+  if (period === 'month') return [iso(new Date(year, d.month, 1)), iso(new Date(year, d.month + 1, 0))]
+  if (period === 'week') { const w = weeksInQuarter(year, d.quarter).find((x) => x.value === d.week); return w ? [w.from, w.to] : null }
+  if (period === 'today') return [d.day, d.day]
+  return null
+}
+// Score buckets for More Filters → Qualification (Printshop: qualified / developing / unqualified).
+const QUAL_OF = (sc) => (sc >= 60 ? 'qualified' : sc >= 30 ? 'developing' : 'unqualified')
 
 // Column definitions. `always` = hamesha dikhe; baaki tabhi dikhein jab kisi lead me data ho
 // (dynamic — khaali "—" wale columns apne aap gayab). `has(l)` = is lead me is field ka data hai?
@@ -60,9 +115,11 @@ const LEAD_COLUMNS = [
   { key: 'date', header: 'Lead Date & Time', always: true },
   { key: 'name', header: 'Customer Name', always: true },
   { key: 'tags', header: 'Tags', always: true },
-  { key: 'assign', header: 'Assign', has: () => can('cap:assign_chats') },   // admin: chat kis agent ko
+  { key: 'assign', header: 'Reassign', has: () => can('cap:assign_chats') },   // admin: chat kis agent ko (owner 2 Dec: Reassign)
+  { key: 'dealing', header: 'Agent Dealing', always: true },   // kin agents ne is lead se baat ki (initials)
   { key: 'msgCount', header: 'Messages', always: true },   // dono taraf ke kitne message exchange hue
   { key: 'source', header: 'Source', has: (l) => !!l._source },
+  { key: 'ad', header: 'Ad', has: (l) => !!(l._ad || l._fromAd) },     // kis ad se aayi
   { key: 'stage', header: 'Stage', has: (l) => !!l._stage },
   { key: 'status', header: 'Lead Status', has: (l) => !!l._status },
   // Chat / last-message columns (real data from app.messages)
@@ -90,12 +147,14 @@ function AssignCell({ cid, agents, value, onChange }) {
     onChange(cid, next)
   }
   const chosen = ids.map((id) => agents.find((a) => String(a.id) === id)).filter(Boolean)
+  const reassign = (id) => { onChange(cid, [String(id)]); setOpen(false) }
   return (
     <div className="relative" ref={ref}>
       <button onClick={() => setOpen((o) => !o)}
         className="flex w-[150px] items-center justify-between gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] hover:border-brand-300">
         <span className={`truncate ${chosen.length ? 'font-medium text-slate-700' : 'text-slate-400'}`}>
           {chosen.length === 0 ? 'Assign…' : chosen.length === 1 ? (chosen[0].name || chosen[0].email) : `${chosen.length} agents`}
+          {chosen.length > 0 && <span className="ml-1 font-normal text-brand-600">· Reassign</span>}
         </span>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="shrink-0 text-slate-400"><path d="m6 9 6 6 6-6"/></svg>
       </button>
@@ -104,14 +163,19 @@ function AssignCell({ cid, agents, value, onChange }) {
           {agents.length === 0 ? (
             <div className="px-2 py-2 text-[11px] text-slate-400">No agents found</div>
           ) : (<>
+            <div className="px-2 pb-1 pt-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-400">{ids.length ? 'Reassign to' : 'Assign to'}</div>
             {agents.map((a) => {
               const on = ids.includes(String(a.id))
               return (
-                <button key={a.id} onClick={() => toggle(a.id)}
-                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] hover:bg-slate-50 ${on ? 'font-semibold text-brand-700' : 'text-slate-600'}`}>
-                  <span className={`grid h-4 w-4 shrink-0 place-items-center rounded border text-[10px] ${on ? 'border-brand-500 bg-brand-500 text-white' : 'border-slate-300'}`}>{on ? '✓' : ''}</span>
-                  <span className="truncate">{a.name || a.email}</span>
-                </button>
+                <div key={a.id} className={`flex items-center gap-1 rounded-md hover:bg-slate-50 ${on ? 'bg-brand-50/60' : ''}`}>
+                  <button onClick={() => reassign(a.id)} title={on && ids.length === 1 ? 'Already assigned' : `Give this chat to ${a.name || a.email} only`}
+                    className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-[12px] ${on ? 'font-semibold text-brand-700' : 'text-slate-600'}`}>
+                    <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-full border text-[9px] ${on ? 'border-brand-500 bg-brand-500 text-white' : 'border-slate-300'}`}>{on ? '✓' : ''}</span>
+                    <span className="truncate">{a.name || a.email}</span>
+                  </button>
+                  <button onClick={() => toggle(a.id)} title={on ? 'Remove from this chat' : 'Add alongside the others'}
+                    className="mr-1 grid h-5 w-5 shrink-0 place-items-center rounded text-[13px] font-bold text-slate-400 hover:bg-slate-200 hover:text-slate-700">{on ? '−' : '+'}</button>
+                </div>
               )
             })}
             {ids.length > 0 && (
@@ -121,6 +185,47 @@ function AssignCell({ cid, agents, value, onChange }) {
           </>)}
         </div>
       )}
+    </div>
+  )
+}
+
+// Date box: likh bhi sakte hain (MM/DD/YYYY — ya 2026-12-02) aur 📅 dabane par calendar khulta hai.
+// value/onChange ISO (YYYY-MM-DD) me, jaise pehle type=date deta tha.
+const isoToUs = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? `${v.slice(5, 7)}/${v.slice(8, 10)}/${v.slice(0, 4)}` : '')
+function usToIso(t) {
+  const x = String(t || '').trim()
+  let m = x.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/)
+  let y, mo, d
+  if (m) { mo = +m[1]; d = +m[2]; y = +m[3] } else if ((m = x.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) { y = +m[1]; mo = +m[2]; d = +m[3] } else return null
+  const dt = new Date(Date.UTC(y, mo - 1, d))
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+}
+function DateField({ value, onChange, label }) {
+  const [text, setText] = useState(isoToUs(value))
+  const [bad, setBad] = useState(false)
+  const pick = useRef(null)
+  useEffect(() => { setText(isoToUs(value)); setBad(false) }, [value])
+  const commit = () => {
+    if (!text.trim()) { setBad(false); if (value) onChange(''); return }
+    const v = usToIso(text)
+    if (!v) { setBad(true); return }
+    setBad(false); if (v !== value) onChange(v)
+  }
+  return (
+    <div className={`flex h-[34px] items-center rounded-lg border bg-white ${bad ? 'border-rose-400' : 'border-slate-200 focus-within:border-brand-400'}`}>
+      <input type="text" inputMode="numeric" aria-label={label} placeholder="MM/DD/YYYY" value={text}
+        title={bad ? 'Write it as MM/DD/YYYY, e.g. 12/02/2026' : undefined}
+        onChange={(e) => { setText(e.target.value); if (usToIso(e.target.value)) { setBad(false); onChange(usToIso(e.target.value)) } }}
+        onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit() }}
+        className="w-[96px] bg-transparent px-2 text-sm text-slate-700 outline-none" />
+      <button type="button" aria-label={`${label} — open calendar`} title="Open calendar"
+        onClick={() => { const el = pick.current; if (!el) return; try { el.showPicker() } catch { el.focus(); el.click() } }}
+        className="relative grid h-full w-8 place-items-center rounded-r-lg border-l border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-brand-600">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+        <input ref={pick} type="date" tabIndex={-1} aria-hidden="true" value={value || ''} onChange={(e) => onChange(e.target.value)}
+          className="pointer-events-none absolute inset-0 h-full w-full opacity-0" />
+      </button>
     </div>
   )
 }
@@ -145,12 +250,32 @@ export default function Leads() {
   const sv = (() => { try { return JSON.parse(sessionStorage.getItem('leadsFilters') || '{}') } catch { return {} } })()
   const [data, setData] = useState(null)
   const [query, setQuery] = useState(sv.query ?? '')
-  const [period, setPeriod] = useState(sv.period ?? 'today')   // pehli baar: daily metrics
+  // Pehli baar "All Time" — page kholte hi hamari SAARI leads dikhein. Pehle yahan
+  // 'today' tha: 2,996 leads ke hote hue bhi table me sirf aaj ki 14 aati thin aur
+  // lagta tha ke leads gayab ho gayi hain. Today ab bhi ek click door hai, aur chuna
+  // hua period session bhar yaad rehta hai.
+  // Owner 2 Dec 2026: page khulte hi aaj (Today) ki leads; baaki ek click door.
+  const [period, setPeriod] = useState(sv.period ?? 'today')
   const [stage, setStage] = useState(sv.stage ?? ''); const [status, setStatus] = useState(sv.status ?? ''); const [source, setSource] = useState(sv.source ?? '')
+  const [adFilter, setAdFilter] = useState(sv.adFilter ?? '')      // kis ad ki leads dekhni hain
   const [from, setFrom] = useState(sv.from ?? ''); const [to, setTo] = useState(sv.to ?? '')
   const [page, setPage] = useState(sv.page ?? 1); const [perPage, setPerPage] = useState(sv.perPage ?? 10)
   const [menuId, setMenuId] = useState(null)
   const [pendingFrom, setPendingFrom] = useState(sv.pendingFrom ?? 'agent')   // pehli baar: agent to reply
+  // Printshop controls (2 Dec 2026)
+  const [drill, setDrill] = useState(() => currentDrill())
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [qualF, setQualF] = useState(sv.qualF ?? ''); const [tempF, setTempF] = useState(sv.tempF ?? ''); const [productF, setProductF] = useState(sv.productF ?? '')
+  // Hide Statuses — har shakhs ki apni (is browser me); kuch delete nahi hota, doosron ki list nahi badalti.
+  const [hiddenSt, setHiddenSt] = useState(() => { try { const v = JSON.parse(localStorage.getItem('leadsHiddenStatuses') || '[]'); return Array.isArray(v) ? v : [] } catch { return [] } })
+  useEffect(() => { try { localStorage.setItem('leadsHiddenStatuses', JSON.stringify(hiddenSt)) } catch { /* private */ } }, [hiddenSt])
+  const [showHidden, setShowHidden] = useState(false)
+  const [hideStOpen, setHideStOpen] = useState(false)
+  const hideStRef = useRef(null)
+  useEffect(() => { const h = (e) => { if (hideStRef.current && !hideStRef.current.contains(e.target)) setHideStOpen(false) }; document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h) }, [])
+  // Freeze Columns — pehle N columns sideways scroll me apni jagah (Printshop default 1).
+  const [freezeN, setFreezeN] = useState(() => { try { const n = Number(localStorage.getItem('leadsFreeze')); return Number.isFinite(n) && localStorage.getItem('leadsFreeze') !== null ? n : 1 } catch { return 1 } })
+  useEffect(() => { try { localStorage.setItem('leadsFreeze', String(freezeN)) } catch { /* private */ } }, [freezeN])
   const [activeOnly, setActiveOnly] = useState(sv.activeOnly ?? false)        // sirf Active status wale leads
   const [tagFilter, setTagFilter] = useState(sv.tagFilter ?? [])              // selected tag ids
   const [untagged, setUntagged] = useState(sv.untagged ?? false)             // sirf bina-tag wale leads
@@ -232,6 +357,9 @@ export default function Leads() {
           _stage: l.lead_stage || l.stage || 'Initiated',
           _status: l.lead_status || l.status || 'New',
           _source: l.source || '',
+          _ad: l.ad_title || '',
+          _adGuess: !!l.ad_guess,
+          _fromAd: !!l.from_ad,
           _score: Number(l.intent_score) || 0,                                       // real lead/intent score
           _intent: l.purchase_probability != null ? Math.round(Number(l.purchase_probability)) : null,
           _temp: String(l.temperature || '').toLowerCase(),                           // hot/warm/cold
@@ -244,6 +372,7 @@ export default function Leads() {
           _lastText: l.last_text || '',
           _msgCount: Number(l.msg_count) || 0,   // dono taraf ke total exchanged messages
           _tags: Array.isArray(l.tags) ? l.tags : [],
+          _dealing: Array.isArray(l.dealing) ? l.dealing : [],
         }))
         setData(merged)
       })
@@ -253,12 +382,18 @@ export default function Leads() {
   }, [])
 
   const src = data || []
-  const range = useMemo(() => periodRange(period, from, to), [period, from, to])
+  const drillYear = shopNow().getFullYear()
+  const drillR = useMemo(() => (DRILLS.includes(period) ? drillRange(period, drill, drillYear) : null), [period, drill, drillYear])
+  const range = useMemo(() => (drillR
+    ? { from: Date.parse(drillR[0] + 'T00:00:00Z') - PKT_OFF, to: Date.parse(drillR[1] + 'T23:59:59.999Z') - PKT_OFF }
+    : periodRange(period, from, to)), [period, from, to, drillR])
+  const products = useMemo(() => [...new Set((data || []).map((l) => l._product).filter(Boolean))].sort(), [data])
   const inPeriod = useMemo(() => src.filter((l) => l._firstTs >= range.from && l._firstTs <= range.to), [src, range])
 
   const stages = useMemo(() => [...new Set(src.map((l) => l._stage).filter(Boolean))].sort(), [src])
   const statuses = useMemo(() => [...new Set(src.map((l) => l._status).filter(Boolean))].sort(), [src])
   const sources = useMemo(() => [...new Set(src.map((l) => l._source).filter(Boolean))].sort(), [src])
+  const ads = useMemo(() => [...new Set(src.map((l) => l._ad).filter(Boolean))].sort(), [src])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -266,15 +401,23 @@ export default function Leads() {
       if (stage && l._stage !== stage) return false
       if (status && l._status !== status) return false
       if (source && l._source !== source) return false
+      if (adFilter && (adFilter === '__none' ? (l._ad || !l._fromAd) : l._ad !== adFilter)) return false
       if (pendingFrom === 'agent' && l._lastBy !== 'in') return false        // agent ko reply karna hai (customer ne last bheja)
       if (pendingFrom === 'customer' && l._lastBy !== 'out') return false     // customer ko reply karna hai (agent ne last bheja)
       if (untagged) { if (Array.isArray(l._tags) && l._tags.length) return false }         // sirf bina-tag wale
       else if (tagFilter.length && !(Array.isArray(l._tags) && l._tags.some((t) => tagFilter.includes(t)))) return false   // selected tags me se koi ek
       if (activeOnly && String(l._status || '').toLowerCase() !== 'active') return false
+      if (qualF && QUAL_OF(l._score) !== qualF) return false
+      if (tempF && l._temp !== tempF) return false
+      if (productF && l._product !== productF) return false
       if (q) { const hay = `${l.name || ''} ${l.company || ''} ${l._source} ${leadNo(l._cid)}`.toLowerCase(); if (!hay.includes(q)) return false }
       return true
     }).sort((a, b) => b._firstTs - a._firstTs)
-  }, [inPeriod, stage, status, source, query, pendingFrom, tagFilter, activeOnly, untagged])
+  }, [inPeriod, stage, status, source, adFilter, query, pendingFrom, tagFilter, activeOnly, untagged, qualF, tempF, productF])
+  // Hide Statuses: chhupi hui rows table se bahar (ginti aur cards wahi rehte hain), "Hidden (N)" se dekh sakte hain.
+  const hiddenSet = useMemo(() => new Set(hiddenSt), [hiddenSt])
+  const hiddenCount = useMemo(() => filtered.filter((l) => hiddenSet.has(l._status)).length, [filtered, hiddenSet])
+  const listed = useMemo(() => (hiddenSet.size ? filtered.filter((l) => (showHidden ? hiddenSet.has(l._status) : !hiddenSet.has(l._status))) : filtered), [filtered, hiddenSet, showHidden])
 
   // stat cards (over the selected period)
   const s = useMemo(() => ({
@@ -288,24 +431,39 @@ export default function Leads() {
 
   // filter badalne par page 1 par jao — par pehle mount (restore) par nahi.
   const firstRun = useRef(true)
-  useEffect(() => { if (firstRun.current) { firstRun.current = false; return } setPage(1) }, [query, period, stage, status, source, perPage, pendingFrom, tagFilter, activeOnly, untagged])
+  useEffect(() => { if (firstRun.current) { firstRun.current = false; return } setPage(1) }, [query, period, stage, status, source, adFilter, perPage, pendingFrom, tagFilter, activeOnly, untagged, qualF, tempF, productF, drill, hiddenSt, showHidden])
   // Session me filters + page yaad rakho.
-  useEffect(() => { sessionStorage.setItem('leadsFilters', JSON.stringify({ query, period, stage, status, source, from, to, page, perPage, pendingFrom, activeOnly, tagFilter, untagged })) }, [query, period, stage, status, source, from, to, page, perPage, pendingFrom, activeOnly, tagFilter, untagged])
+  useEffect(() => { sessionStorage.setItem('leadsFilters', JSON.stringify({ query, period, stage, status, source, adFilter, from, to, page, perPage, pendingFrom, activeOnly, tagFilter, untagged, qualF, tempF, productF })) }, [query, period, stage, status, source, adFilter, from, to, page, perPage, pendingFrom, activeOnly, tagFilter, untagged, qualF, tempF, productF])
   // Date fields ko top period tabs ke saath sync rakho (custom chhod ke).
   useEffect(() => {
     if (period === 'custom') return
+    if (drillR) { setFrom(drillR[0]); setTo(drillR[1]); return }   // quarter/month/week/day jo chuna
     const r = periodRange(period)
     const s = (ms) => new Date(ms + PKT_OFF).toISOString().slice(0, 10)   // PKT date (periodRange ki seema ke sath match)
     setFrom(r.from ? s(r.from) : '')                          // 'all' -> khaali
-    setTo(period === 'all' ? '' : s(Date.now()))             // rolling periods -> aaj tak
-  }, [period])
-  const totalPages = Math.max(1, Math.ceil(filtered.length / perPage))
-  const pageRows = filtered.slice((page - 1) * perPage, page * perPage)
+    setTo(period === 'all' ? '' : s(Number.isFinite(r.to) ? r.to : Date.now()))   // rolling -> aaj tak, yesterday -> kal
+  }, [period, drillR?.[0], drillR?.[1]]) // eslint-disable-line react-hooks/exhaustive-deps
+  const totalPages = Math.max(1, Math.ceil(listed.length / perPage))
+  const pageRows = listed.slice((page - 1) * perPage, page * perPage)
   const pageCids = pageRows.filter((l) => l._cid).map((l) => l._cid)
   const allPageSelected = pageCids.length > 0 && pageCids.every((c) => selected.has(c))
   const toggleAllPage = () => setSelected((s) => { const n = new Set(s); if (pageCids.every((c) => n.has(c))) pageCids.forEach((c) => n.delete(c)); else pageCids.forEach((c) => n.add(c)); return n })
-  const anyFilter = stage || status || source || query || pendingFrom || tagFilter.length || activeOnly || untagged
-  const clearAll = () => { setStage(''); setStatus(''); setSource(''); setQuery(''); setPeriod('all'); setPendingFrom(''); setTagFilter([]); setActiveOnly(false); setUntagged(false) }
+  const anyFilter = stage || status || source || adFilter || query || pendingFrom || tagFilter.length || activeOnly || untagged || qualF || tempF || productF || period !== 'today'
+  const clearAll = () => { setStage(''); setStatus(''); setSource(''); setAdFilter(''); setQuery(''); setPeriod('today'); setPendingFrom(''); setTagFilter([]); setActiveOnly(false); setUntagged(false); setQualF(''); setTempF(''); setProductF(''); setDrill(currentDrill()) }
+
+  // Freeze Columns: checkbox + pehle N columns sticky; left offsets header cells se naape jate hain.
+  const headRowRef = useRef(null)
+  const [stickLeft, setStickLeft] = useState([])
+  const frozenCells = Math.min(freezeN, Math.max(0, (LEAD_COLUMNS.length))) + 1   // +1 = checkbox column
+  useLayoutEffect(() => {
+    const cells = headRowRef.current ? [...headRowRef.current.children] : []
+    let acc = 0
+    const next = cells.slice(0, frozenCells).map((c) => { const at = acc; acc += c.offsetWidth; return at })
+    setStickLeft((prev) => (prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next))
+  })
+  const stick = (i, head) => (i < frozenCells && stickLeft[i] != null && freezeN > 0
+    ? { style: { position: 'sticky', left: stickLeft[i], zIndex: head ? 3 : 2 }, cls: `${head ? 'bg-slate-50' : 'bg-white'}${i === frozenCells - 1 ? ' shadow-[2px_0_0_0_rgba(226,232,240,1)]' : ''}` }
+    : { style: undefined, cls: '' })
 
   // Chat ek hi reusable "chat tab" mein khulti hai: fixed window-name se doosri lead pe click
   // karne par naya tab nahi banta — wahi tab nayi chat pe chala jaata hai (band ho to naya khulta hai).
@@ -330,24 +488,41 @@ export default function Leads() {
 
   const cellFor = (key, l, rowKey) => {
     switch (key) {
-      case 'leadNo': return <span className="font-semibold text-brand-700">{leadNo(l._cid)}</span>
+      case 'leadNo': return <span className="whitespace-nowrap font-semibold text-brand-700">{leadNo(l._cid)}</span>
       case 'date': return <span className="whitespace-nowrap text-slate-600">{fmtDateTime(l._firstTs)}</span>
       case 'name': return (
         <div className="flex items-center gap-2">
           <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ${avatarFor(l.name, l._cid)} text-xs font-bold text-white`}>{initialsOf(l.name)}</span>
-          <span className="font-semibold text-slate-800">{l.name || 'Unknown'}</span>
+          <span className="whitespace-nowrap font-semibold text-slate-800">{l.name || 'Unknown'}</span>
         </div>)
       case 'assign': {
         if (!canAssign) return null
         if (!l._cid) return <span className="text-slate-300">—</span>
         return <AssignCell cid={l._cid} agents={agents} value={assignMap[l._cid]} onChange={assignChat} />
       }
+      case 'dealing': return l._dealing.length ? (
+        <div className="flex items-center -space-x-1.5">
+          {l._dealing.slice(0, 5).map((d) => (
+            <span key={d.name} title={`${d.name} — ${d.messages} message${d.messages === 1 ? '' : 's'}`}
+              className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px] font-bold text-white ring-2 ring-white ${avatarFor(d.name, d.name)}`}>{d.initials}</span>
+          ))}
+          {l._dealing.length > 5 && <span className="grid h-7 w-7 place-items-center rounded-full bg-slate-200 text-[10px] font-bold text-slate-600 ring-2 ring-white" title={l._dealing.slice(5).map((d) => d.name).join(', ')}>+{l._dealing.length - 5}</span>}
+        </div>
+      ) : <span className="text-slate-300">—</span>
       case 'msgCount': return (
         <span className="inline-flex items-center gap-1 whitespace-nowrap tabular-nums font-medium text-slate-700" title="Total messages exchanged (customer + us)">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           {l._msgCount ?? 0}
         </span>)
       case 'source': return <span className="whitespace-nowrap text-slate-600">{l._source || '—'}</span>
+      case 'ad': return l._ad
+        ? <span className="inline-flex max-w-[190px] items-center gap-1 truncate rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 ring-1 ring-sky-200"
+            title={l._adGuess ? `Most likely from the ad "${l._ad}" — worked out from the question the customer tapped` : `Meta says this lead came from the ad "${l._ad}"`}>
+            📣 {l._ad}{l._adGuess ? ' (likely)' : ''}
+          </span>
+        : l._fromAd
+        ? <span className="whitespace-nowrap text-[11px] text-slate-500" title="Meta says this customer replied to an ad, but not which one">📣 From ad</span>
+        : <span className="text-slate-400">—</span>
       case 'stage': return <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">{l._stage}</span>
       case 'status': return <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">{l._status}</span>
       case 'qual': return (
@@ -484,14 +659,58 @@ export default function Leads() {
             {PERIODS.map(([k, lbl]) => (
               <button key={k} onClick={() => setPeriod(k)} className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold transition ${period === k ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{lbl}</button>
             ))}
+            {/* Rolling ranges — Printshop ka "Recent…" */}
+            <select aria-label="Rolling date range" value={RECENT_PERIODS.some(([k]) => k === period) ? period : ''}
+              onChange={(e) => { if (e.target.value) setPeriod(e.target.value) }}
+              className={`ml-1 h-[32px] rounded-lg border px-2.5 text-sm font-semibold outline-none ${RECENT_PERIODS.some(([k]) => k === period) ? 'border-brand-600 bg-brand-600 text-white' : 'border-slate-200 bg-white text-slate-700'}`}>
+              <option value="">Recent…</option>
+              {RECENT_PERIODS.map(([k, lbl]) => <option key={k} value={k} className="bg-white text-slate-800">{lbl}</option>)}
+            </select>
           </div>
+          {/* Quarter → Month → Week → Day (Printshop PeriodDrill) — har darja upar wale ke andar hi */}
+          {DRILLS.includes(period) && (() => {
+            const dr = settleDrill(drill, drillYear)
+            const change = (patch) => setDrill((x) => settleDrill({ ...x, ...patch }, drillYear))
+            const lab = 'mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-500'
+            const sel = 'rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-800 outline-none focus:border-brand-400'
+            return (
+              <div className="mt-2 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5" role="group" aria-label="Narrow the period">
+                <label><span className={lab}>Quarter</span>
+                  <select className={sel} value={dr.quarter} onChange={(e) => change({ quarter: Number(e.target.value) })}>
+                    {[1, 2, 3, 4].map((q) => { const m = monthsInQuarter(q); return <option key={q} value={q}>Q{q} ({MONTHS[m[0]].slice(0, 3)}–{MONTHS[m[2]].slice(0, 3)})</option> })}
+                  </select></label>
+                {period === 'month' && (
+                  <label><span className={lab}>Month</span>
+                    <select className={sel} value={dr.month} onChange={(e) => change({ month: Number(e.target.value) })}>
+                      {monthsInQuarter(dr.quarter).map((m) => <option key={m} value={m}>{MONTHS[m]}</option>)}
+                    </select></label>
+                )}
+                {(period === 'week' || period === 'today') && (
+                  <label><span className={lab}>Week</span>
+                    <select className={sel} value={dr.week} onChange={(e) => change({ week: Number(e.target.value) })}>
+                      {weeksInQuarter(drillYear, dr.quarter).map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
+                    </select></label>
+                )}
+                {period === 'today' && (
+                  <label><span className={lab}>Day</span>
+                    <select className={sel} value={dr.day} onChange={(e) => change({ day: e.target.value })}>
+                      {daysInWeek(drillYear, dr.quarter, dr.week).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+                    </select></label>
+                )}
+                <button type="button" onClick={() => setDrill(currentDrill())}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold text-brand-700 hover:bg-brand-50">Back to now</button>
+              </div>
+            )
+          })()}
 
           {/* Stat cards */}
-          <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
             <StatCard label="Total Inquiries" value={s.total.toLocaleString()} sub="in period" tint="bg-sky-50 text-sky-600" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>} />
             <StatCard label="Engaged" value={s.engaged.toLocaleString()} sub="we replied" tint="bg-violet-50 text-violet-600" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>} />
             <StatCard label="Qualified" value={s.qualified.toLocaleString()} sub="score ≥ 60" tint="bg-emerald-50 text-emerald-600" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>} />
             <StatCard label="Hot Leads" value={s.hot.toLocaleString()} sub="score ≥ 80" tint="bg-rose-50 text-rose-600" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>} />
+            <StatCard label="Quotes Sent" value={s.quotes.toLocaleString()} sub={period === 'all' ? 'All-time total' : 'Selected period'} tint="bg-amber-50 text-amber-600" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>} />
+            <StatCard label="Ready to Order" value={s.orders.toLocaleString()} sub={period === 'all' ? 'All-time total' : 'Selected period'} tint="bg-teal-50 text-teal-600" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18M16 10a4 4 0 0 1-8 0"/></svg>} />
           </div>
 
           {/* Filters — compact, ek saaf row (chhoti screen par neatly wrap) */}
@@ -503,6 +722,12 @@ export default function Leads() {
                 <select value={status} onChange={(e) => setStatus(e.target.value)} className={FSEL}><option value="">All</option>{statuses.map((x) => <option key={x} value={x}>{x}</option>)}</select></div>
               <div className="min-w-[130px] flex-1"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Source</label>
                 <select value={source} onChange={(e) => setSource(e.target.value)} className={FSEL}><option value="">All</option>{sources.map((x) => <option key={x} value={x}>{x}</option>)}</select></div>
+              <div className="min-w-[150px] flex-1"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Ad</label>
+                <select value={adFilter} onChange={(e) => setAdFilter(e.target.value)} className={FSEL}>
+                  <option value="">All</option>
+                  {ads.map((x) => <option key={x} value={x}>{x}</option>)}
+                  <option value="__none">From an ad — name unknown</option>
+                </select></div>
               <div className="min-w-[150px] flex-1"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Waiting for?</label>
                 <select value={pendingFrom} onChange={(e) => setPendingFrom(e.target.value)} className={FSEL}>
                   <option value="">All</option>
@@ -538,21 +763,88 @@ export default function Leads() {
                     </div>
                   )}
                 </div></div>
-              {period === 'custom' && (
-                <div className="min-w-[230px]"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Date range <span className="font-normal text-slate-400">(YYYY-MM-DD)</span></label>
-                  <div className="flex items-center gap-1">
-                    <input type="text" inputMode="numeric" value={from} onChange={(e) => { setFrom(e.target.value); setPeriod('custom'); setPage(1) }} placeholder="From" className="w-[104px] rounded-lg border border-slate-200 px-2 py-1.5 text-sm text-slate-700 outline-none focus:border-brand-400" />
-                    <span className="text-slate-400">–</span>
-                    <input type="text" inputMode="numeric" value={to} onChange={(e) => { setTo(e.target.value); setPeriod('custom'); setPage(1) }} placeholder="To" className="w-[104px] rounded-lg border border-slate-200 px-2 py-1.5 text-sm text-slate-700 outline-none focus:border-brand-400" />
-                  </div>
+              {/* Date Range — hamesha dikhta hai (Printshop jaisa); badalte hi Custom */}
+              <div className="min-w-[250px]"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Date Range</label>
+                <div className="flex items-center gap-1">
+                  <DateField label="From date" value={from} onChange={(v) => { setFrom(v); setPeriod('custom'); setPage(1) }} />
+                  <span className="text-slate-400">–</span>
+                  <DateField label="To date" value={to} onChange={(v) => { setTo(v); setPeriod('custom'); setPage(1) }} />
                 </div>
-              )}
+              </div>
               <label className={`inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-sm font-semibold ${activeOnly ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
                 <input type="checkbox" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} /> Active
               </label>
-              {anyFilter && <button onClick={clearAll} className="inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-semibold text-slate-500 hover:bg-slate-100">✕ Clear</button>}
             </div>
+            {/* Row 2 — Printshop: Hide Statuses · Freeze Columns · More Filters · Clear */}
+            <div className="mt-2.5 flex flex-wrap items-end gap-2.5 border-t border-slate-100 pt-2.5">
+              <div className="min-w-[200px] flex-1 sm:max-w-[280px]"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Hide Statuses</label>
+                <div className="relative" ref={hideStRef}>
+                  <button onClick={() => setHideStOpen((o) => !o)} className={`${FSEL} flex items-center justify-between gap-1`}>
+                    <span className="flex items-center gap-1.5 truncate text-slate-600">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+                      {hiddenSt.length ? `${hiddenSt.length} hidden` : 'None hidden'}
+                    </span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  {hideStOpen && (
+                    <div className="absolute left-0 top-full z-30 mt-1 max-h-64 w-64 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
+                      <p className="px-2 py-1.5 text-[11px] leading-snug text-slate-500">Tick a status to keep its leads out of your list — now and later. Only your list changes.</p>
+                      {statuses.length === 0 && <div className="px-2 py-1.5 text-xs text-slate-400">No statuses yet</div>}
+                      {statuses.map((st) => { const on = hiddenSt.includes(st); return (
+                        <label key={st} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-slate-50">
+                          <input type="checkbox" checked={on} onChange={() => setHiddenSt((h) => (on ? h.filter((x) => x !== st) : [...h, st]))} />
+                          <span className="flex-1">{st}</span>
+                        </label>
+                      ) })}
+                      {hiddenSt.length > 0 && <button onClick={() => { setHiddenSt([]); setShowHidden(false) }} className="mt-1 w-full rounded-md border border-slate-200 px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Show all</button>}
+                    </div>
+                  )}
+                </div></div>
+              <div><label className="mb-1 block text-[11px] font-semibold text-slate-500">Freeze Columns</label>
+                <div className="flex h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-1.5" title={`Keep the first ${freezeN} column${freezeN === 1 ? '' : 's'} in place while the table scrolls sideways`}>
+                  <span className="px-1 text-sky-500">❄</span>
+                  <button type="button" aria-label="Freeze one column fewer" disabled={freezeN <= 0} onClick={() => setFreezeN((n) => Math.max(0, n - 1))} className="grid h-6 w-6 place-items-center rounded bg-slate-100 text-slate-600 disabled:opacity-40">−</button>
+                  <input type="number" min={0} max={activeCols.length} value={freezeN} aria-label="Freeze Columns"
+                    onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== '' && Number.isInteger(n)) setFreezeN(Math.max(0, Math.min(n, activeCols.length))) }}
+                    className="w-12 bg-transparent text-center text-sm font-semibold text-slate-800 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" />
+                  <button type="button" aria-label="Freeze one column more" disabled={freezeN >= activeCols.length} onClick={() => setFreezeN((n) => Math.min(activeCols.length, n + 1))} className="grid h-6 w-6 place-items-center rounded bg-slate-100 text-slate-600 disabled:opacity-40">+</button>
+                </div></div>
+              <button type="button" onClick={() => setMoreOpen((o) => !o)} aria-expanded={moreOpen}
+                className={`inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-3 text-sm font-semibold ${moreOpen || qualF || tempF || productF ? 'border-brand-300 bg-brand-50 text-brand-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></svg>
+                More Filters{[qualF, tempF, productF].filter(Boolean).length ? ` (${[qualF, tempF, productF].filter(Boolean).length})` : ''}
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={moreOpen ? 'rotate-180' : ''}><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <button type="button" onClick={clearAll} disabled={!anyFilter}
+                className="inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40">✕ Clear</button>
+            </div>
+            {moreOpen && (
+              <div className="mt-2.5 flex flex-wrap items-end gap-2.5 border-t border-slate-100 pt-2.5">
+                <div className="min-w-[150px] flex-1 sm:max-w-[220px]"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Qualification</label>
+                  <select value={qualF} onChange={(e) => setQualF(e.target.value)} className={FSEL}>
+                    <option value="">All</option><option value="qualified">Qualified (score 60+)</option><option value="developing">Developing (30–59)</option><option value="unqualified">Unqualified (under 30)</option>
+                  </select></div>
+                <div className="min-w-[150px] flex-1 sm:max-w-[220px]"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Temperature</label>
+                  <select value={tempF} onChange={(e) => setTempF(e.target.value)} className={FSEL}>
+                    <option value="">All</option><option value="hot">Hot</option><option value="warm">Warm</option><option value="cold">Cold</option>
+                  </select></div>
+                <div className="min-w-[150px] flex-1 sm:max-w-[260px]"><label className="mb-1 block text-[11px] font-semibold text-slate-500">Product Interest</label>
+                  <select value={productF} onChange={(e) => setProductF(e.target.value)} className={FSEL}>
+                    <option value="">All</option>{products.map((x) => <option key={x} value={x}>{x}</option>)}
+                  </select></div>
+              </div>
+            )}
           </div>
+          {/* Hidden statuses bar (Printshop HiddenRowsBar) */}
+          {(hiddenCount > 0 || showHidden) && hiddenSt.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm">
+              <button type="button" onClick={() => setShowHidden((v) => !v)} className="rounded-lg border border-amber-300 bg-white px-3 py-1 font-semibold text-amber-800 hover:bg-amber-100">
+                {showHidden ? 'Back to my list' : `Hidden (${hiddenCount})`}
+              </button>
+              <span className="text-amber-800">{showHidden ? 'These leads are out of your list.' : 'Hidden from your list only — nothing is deleted, and other people still see them.'}</span>
+              <button type="button" onClick={() => { setHiddenSt([]); setShowHidden(false) }} className="ml-auto font-semibold text-amber-800 underline">Unhide everything</button>
+            </div>
+          )}
 
           {/* Bulk action bar — jab kuch rows select ho */}
           {selected.size > 0 && (
@@ -593,10 +885,10 @@ export default function Leads() {
           <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-card">
             <table className="w-full text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
-                <tr>
-                  <th className="w-10 px-3 py-3"><input type="checkbox" checked={allPageSelected} onChange={toggleAllPage} title="Select all on this page" /></th>
-                  {activeCols.map((c) => (
-                    <th key={c.key} className={`px-3 py-3 font-semibold ${c.right ? 'text-right' : 'text-left'}`}>
+                <tr ref={headRowRef}>
+                  <th className={`w-10 px-3 py-3 ${stick(0, true).cls}`} style={stick(0, true).style}><input type="checkbox" checked={allPageSelected} onChange={toggleAllPage} title="Select all on this page" /></th>
+                  {activeCols.map((c, ci) => (
+                    <th key={c.key} className={`whitespace-nowrap px-3 py-3 font-semibold ${c.right ? 'text-right' : 'text-left'} ${stick(ci + 1, true).cls}`} style={stick(ci + 1, true).style}>
                       <span className={`group/th inline-flex items-center gap-1 ${c.right ? 'flex-row-reverse' : ''}`}>
                         {c.header}
                         {c.key !== 'actions' && (
@@ -619,9 +911,9 @@ export default function Leads() {
                   const rowKey = `${l._cid || 'nocid'}#${i}`   // per-row unique — Unknown leads share a blank _cid
                   return (
                   <tr key={rowKey} onClick={() => openChat(l._cid, l.name)} className={`cursor-pointer transition hover:bg-brand-50/40 ${l._cid && selected.has(l._cid) ? 'bg-brand-50/60' : ''}`}>
-                    <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}>{l._cid ? <input type="checkbox" checked={selected.has(l._cid)} onChange={() => toggleRow(l._cid)} /> : null}</td>
-                    {activeCols.map((c) => (
-                      <td key={c.key} className={`px-3 py-3 ${c.right ? 'text-right' : ''}`} onClick={(c.key === 'actions' || c.key === 'tags' || c.key === 'messages' || c.key === 'assign') ? (e) => e.stopPropagation() : undefined}>{cellFor(c.key, l, rowKey)}</td>
+                    <td className={`px-3 py-3 ${stick(0).cls}`} style={stick(0).style} onClick={(e) => e.stopPropagation()}>{l._cid ? <input type="checkbox" checked={selected.has(l._cid)} onChange={() => toggleRow(l._cid)} /> : null}</td>
+                    {activeCols.map((c, ci) => (
+                      <td key={c.key} className={`whitespace-nowrap px-3 py-3 ${c.right ? 'text-right' : ''} ${stick(ci + 1).cls}`} style={stick(ci + 1).style} onClick={(c.key === 'actions' || c.key === 'tags' || c.key === 'messages' || c.key === 'assign') ? (e) => e.stopPropagation() : undefined}>{cellFor(c.key, l, rowKey)}</td>
                     ))}
                   </tr>
                 )})}
@@ -631,7 +923,7 @@ export default function Leads() {
 
           {/* Pagination */}
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
-            <span>Showing {filtered.length === 0 ? 0 : (page - 1) * perPage + 1} to {Math.min(page * perPage, filtered.length)} of {filtered.length.toLocaleString()} leads</span>
+            <span>Showing {listed.length === 0 ? 0 : (page - 1) * perPage + 1} to {Math.min(page * perPage, listed.length)} of {listed.length.toLocaleString()} leads</span>
             <div className="flex items-center gap-3">
               <div className="flex items-center gap-1.5"><span>Rows per page</span>
                 <select value={perPage} onChange={(e) => setPerPage(Number(e.target.value))} className="rounded-md border border-slate-200 bg-white px-1.5 py-1">{[10, 25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}</select></div>

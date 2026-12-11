@@ -47,9 +47,10 @@ async function request(path, { method = 'GET', body, headers = {}, signal } = {}
 }
 
 export const api = {
-  get:   (p)       => request(p),
+  get:   (p, opts) => request(p, opts),        // opts me signal aata hai — request rokne ke liye
   post:  (p, body, opts) => request(p, { method: 'POST',  body, ...opts }),
   put:   (p, body) => request(p, { method: 'PUT',   body }),
   patch: (p, body) => request(p, { method: 'PATCH', body }),
-  del:   (p)       => request(p, { method: 'DELETE' }),
+  // body optional hai — kuch DELETE wajah maangte hain (jaise task delete ka reason).
+  del:   (p, body) => request(p, { method: 'DELETE', body }),
 }

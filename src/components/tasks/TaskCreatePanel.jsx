@@ -4,7 +4,15 @@
 // chat ki lead chun kar task us se jur jati hai.
 import { useEffect, useRef, useState } from 'react';
 import { taskApi, initials } from '../../lib/taskApi.js';
+import { vaultThumbUrl } from '../../lib/vaultArtwork.js';
 import TaskVoiceRecorder from './TaskVoiceRecorder.jsx';
+import { ArtworkThumb } from './TaskDetail.jsx';
+
+// Preview vault se live aati hai — file dobara save ho to tasveer bhi nayi.
+// Mehfooz ki hui thumbData sirf uske na milne par kaam aati hai.
+const vaultThumbFor = (artwork) => (artwork?.assetId
+  ? vaultThumbUrl({ id: artwork.assetId, preview_key: artwork.previewKey })
+  : null);
 
 const TASK_TYPES = [
   'Background Removal', 'Mockup Creation', 'Production Artwork', 'Artwork Extraction',
@@ -36,7 +44,9 @@ function Field({ label, required, children }) {
   );
 }
 
-function TaskCreatePanel({ open, onClose, onCreated, lead = null }) {
+// `artworks` — Vault se bheji gayi files. Yahan sirf dikhti hain aur task ke
+// saath chali jaati hain; file khud vault me hi rehti hai (lib/vaultArtwork.js).
+function TaskCreatePanel({ open, onClose, onCreated, lead = null, artworks = [], onRemoveArtwork }) {
   const [assignees, setAssignees] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -117,6 +127,24 @@ function TaskCreatePanel({ open, onClose, onCreated, lead = null }) {
     return () => window.clearTimeout(timer);
   }, [open, leadQuery, form.entityType]);
 
+  // Vault se files aayi hain to khana khud bhar jata hai: related record us
+  // design ka code (ya file ka naam), aur ek aisa unwan jise padh kar designer
+  // ko samajh aa jaye ke kis cheez ka kaam hai. Jo agent ne khud likha ho use
+  // haath nahi lagaya jata.
+  useEffect(() => {
+    if (!open || !artworks.length) return;
+    const first = artworks[0];
+    setForm((f) => ({
+      ...f,
+      entityType: f.entityType === 'Lead' && !f.entityId ? 'Artwork' : f.entityType,
+      entityId: f.entityId || first.artworkCode || first.fileName,
+      title: f.title || (artworks.length === 1
+        ? `${first.artworkCode || first.fileName}${first.customerName ? ` — ${first.customerName}` : ''}`
+        : `${artworks.length} artworks — ${first.customerName || 'vault selection'}`),
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, artworks]);
+
   if (!open) return null;
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -136,6 +164,8 @@ function TaskCreatePanel({ open, onClose, onCreated, lead = null }) {
         description: form.description || undefined,
         dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : undefined,
         estimatedMinutes: form.estimatedMinutes ? Number(form.estimatedMinutes) : undefined,
+        // Vault ki files — asset id + naam + chhoti tasveer, file khud vault me.
+        ...(artworks.length ? { artworks } : {}),
         voiceNotes: [...voiceNotes, ...(activeNote ? [activeNote] : [])].map((n) => ({
           audioData: n.audio,
           transcript: n.transcript || undefined,
@@ -306,7 +336,34 @@ function TaskCreatePanel({ open, onClose, onCreated, lead = null }) {
               )}
             </Section>
 
-            <Section n={5} title="Checklist" optional>
+            {artworks.length > 0 && (
+              <Section n={5} title="Artwork from the Vault">
+                {/* Wahi grid jo task khulne par Artwork tab me dikhta hai, taake
+                    banane se pehle aur banne ke baad ek hi cheez nazar aaye. */}
+                <div className="tm-art-grid">
+                  {artworks.map((a) => (
+                    <figure key={a.assetId} className="tm-art">
+                      <span className="tm-art-img">
+                        <ArtworkThumb artwork={a} thumbUrlFor={vaultThumbFor} />
+                      </span>
+                      <figcaption title={a.fileName}>{a.fileName}</figcaption>
+                      <span className="tm-art-sub">
+                        {a.customerName || 'Unlinked'}{a.folder ? ` · ${a.folder}` : ''}
+                      </span>
+                      {onRemoveArtwork && (
+                        <button type="button" className="tm-art-remove" title="Remove from this task"
+                          onClick={() => onRemoveArtwork(a.assetId)}>×</button>
+                      )}
+                    </figure>
+                  ))}
+                </div>
+                <p className="tm-muted tm-art-note">
+                  {artworks.length} file{artworks.length > 1 ? 's' : ''} — the originals stay in the Vault; the designer opens them from the task.
+                </p>
+              </Section>
+            )}
+
+            <Section n={artworks.length ? 6 : 5} title="Checklist" optional>
               <div className="tm-checklist-edit">
                 {checklist.map((c, i) => (
                   <div key={i} className="tm-check-row">
@@ -325,7 +382,7 @@ function TaskCreatePanel({ open, onClose, onCreated, lead = null }) {
               </button>
             </Section>
 
-            <Section n={6} title="Instructions">
+            <Section n={artworks.length ? 7 : 6} title="Instructions">
               <textarea
                 className="tm-input tm-textarea"
                 value={form.description}

@@ -105,6 +105,63 @@ export function fmtOfDay(iso) {
   return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 }
 
+// ── Alerts & SLA Monitor ─────────────────────────────────────────────────────
+// Monitor task ki halat ko do alag nazaron se parhta hai: SLA ka darja (kitna
+// bura) aur stage (kaam kis maqam par hai). Dono ek hi task ke baare me alag
+// baatein hain — ek task "Started" ho kar bhi "Delayed" ho sakti hai, aur "Yet
+// to Start" ho kar bhi, kyunki waqt dono surton me guzarta hai.
+
+/** Kaam ka maqam: shuru hai, abhi shuru hi nahi hui, rok di gayi, ya ho chuki. */
+export function alertStage(t) {
+  if (['On Hold', 'Waiting'].includes(t?.status)) return 'Hold'
+  if (['Submitted', 'Completed', 'Rejected', 'Cancelled'].includes(t?.status)) return 'Done'
+  return t?.startedAt ? 'Started' : 'Yet to Start'
+}
+
+export const STAGE_STYLE = {
+  Started: { bg: '#E7F6EC', fg: '#1E7B34', icon: '▶' },
+  'Yet to Start': { bg: '#EEF2F7', fg: '#475569', icon: '◷' },
+  Hold: { bg: '#FFF1E0', fg: '#C25E00', icon: '⏸' },
+  Done: { bg: '#EAF2FF', fg: '#1A66E5', icon: '✓' },
+}
+
+/**
+ * SLA ki hadd (ms) — thik wahi hadd jis par `slaStatus` "Delayed" kehta hai.
+ * Dobara apni hadd banane ka matlab hota: table me "Breached" likha ho aur
+ * ginti kehti ho ke abhi waqt baqi hai.
+ */
+export function slaTargetMs(t) {
+  if (t?.slaDelayedMinutes != null) return t.slaDelayedMinutes * 60_000
+  return t?.estimatedMinutes ? t.estimatedMinutes * 60_000 : null
+}
+
+/** Hadd se kitna upar nikal gaya. Hadd hi na bandhi ho to null, andar ho to 0. */
+export function exceededMs(t, now = Date.now()) {
+  const target = slaTargetMs(t)
+  const el = elapsedMs(t, now)
+  if (target == null || el == null) return null
+  return Math.max(0, el - target)
+}
+
+/** HH:MM:SS — monitor ka har waqt ek hi shakl me parha jata hai. (Task app ka
+ *  apna `fmtClock` MM:SS deta hai aur voice notes ke liye hai — alag cheez.) */
+export function fmtSla(ms) {
+  if (ms == null) return '—'
+  const s = Math.max(0, Math.round(ms / 1000))
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`
+}
+
+/**
+ * Kisne aur kab tasleem kiya. Task ke apne `metadata` me rehta hai — wahi jagah
+ * jahan "current status" aur "delay reason" rehte hain — is liye koi naya khana
+ * banane ki zarurat nahi pari aur ye teenon app me khud-ba-khud pohanch gaya.
+ */
+export function ackOf(t) {
+  const a = taskMeta(t).ack
+  return a && a.at ? a : null
+}
+
 // ── State machine ka aaina (unwan + kaun kar sakta hai) ──────────────────────
 const TRANSITIONS = [
   { event: 'accept', label: 'Accept task', from: ['Assigned'], who: 'assignee', onlyIf: (t) => t.requiresAcceptance },

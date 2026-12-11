@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useUiV2 } from '../lib/uiPref.js'
 import { api } from '../lib/api.js'
 
 // Flag ke rang — Tailwind classes (light bg + dark text + dot).
@@ -17,19 +18,29 @@ const colorOf = (c) => FLAG_COLORS[c] || FLAG_COLORS.slate
 // chhota rangeen badge
 export function FlagChip({ flag, onRemove }) {
   const c = colorOf(flag.color)
+  const v2 = useUiV2()
   return (
     <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${c.chip}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${c.dot}`} />
       {flag.name}
       {onRemove && (
-        <button onClick={(e) => { e.stopPropagation(); onRemove(flag.id) }} className="ml-0.5 opacity-60 hover:opacity-100" aria-label="Remove">×</button>
+        /* "×" pehle 10px ka nishan tha — ungli to door, mouse se bhi mushkil se lagta tha.
+           Naye look me chhune ki jagah badi hai (nishan utna hi chhota rehta hai). */
+        <button onClick={(e) => { e.stopPropagation(); onRemove(flag.id) }}
+          className={v2 ? 'ml-1 -my-1 grid h-6 w-6 place-items-center rounded-full opacity-60 hover:bg-white/60 hover:opacity-100'
+                        : 'ml-0.5 opacity-60 hover:opacity-100'}
+          aria-label={`Remove ${flag.name}`}>×</button>
       )}
     </span>
   )
 }
 
 // Row ke andar: lage hue flags + "＋" se assign/remove dropdown.
-export function FlagBadges({ allFlags, value = [], onChange }) {
+// `canCold`: Cold Lead ek aam tag nahi — us se chat sab se chhup jati hai.
+// Jise ijazat nahi, use wo menu me dikhta hi nahi.
+export const COLD_FLAG = 'cold-lead'
+
+export function FlagBadges({ allFlags, value = [], onChange, canCold = true }) {
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
@@ -38,6 +49,9 @@ export function FlagBadges({ allFlags, value = [], onChange }) {
   }, [])
   const set = new Set(value)
   const assigned = allFlags.filter((f) => set.has(f.id))
+  // Menu me se Cold Lead nikal do — lage hue chip par asar nahi, kyunki jise
+  // ijazat nahi use ye chat milti hi nahi.
+  const pickable = canCold ? allFlags : allFlags.filter((f) => f.id !== COLD_FLAG)
   const toggle = (id) => onChange(set.has(id) ? value.filter((x) => x !== id) : [...value, id])
 
   return (
@@ -46,8 +60,8 @@ export function FlagBadges({ allFlags, value = [], onChange }) {
       <button onClick={() => setOpen((o) => !o)} className="grid h-5 w-5 place-items-center rounded-md border border-dashed border-slate-300 text-slate-400 hover:border-brand-400 hover:text-brand-600" aria-label="Add flag">+</button>
       {open && (
         <div className="absolute left-0 top-6 z-20 w-48 rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
-          {allFlags.length === 0 && <div className="px-2 py-1.5 text-xs text-slate-400">No tags — create one via "Manage Flags" above</div>}
-          {allFlags.map((f) => {
+          {pickable.length === 0 && <div className="px-2 py-1.5 text-xs text-slate-400">No tags — create one via "Manage Flags" above</div>}
+          {pickable.map((f) => {
             const on = set.has(f.id); const c = colorOf(f.color)
             return (
               <button key={f.id} onClick={() => toggle(f.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-slate-50">

@@ -3,8 +3,11 @@
 // panel. Printshop holds every record; this is only the wiring.
 //
 //   Customer tab  Printshop's New Customer form, pre-filled from this chat.
-//                 Saving it is what turns the lead into a customer. Once there
-//                 is one it says so, and offers New Quotation.
+//                 Saving it turns the lead into a customer — but it is no
+//                 longer a gate: a quotation saved for a lead with no customer
+//                 creates the customer from the quotation's own fields, which
+//                 are the same fields. The tab stays for reading and editing
+//                 what is on file.
 //   Quote tab     Every quotation this customer has, and Printshop's New
 //                 Quotation form to add another — because a customer orders
 //                 again next week and that is a second quote, not an edit of
@@ -14,9 +17,11 @@
 //                 changes what needs changing and saves. Both previews —
 //                 short and long — then Send to Chat.
 // ============================================================
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api.js'
-import { printshop } from '../../lib/printshop.js'
+import { printshop, psImgFallback } from '../../lib/printshop.js'
+import { useXv } from '../../lib/xv.js'
+import { copyText } from '../../lib/clipboard.js'
 import { PrintshopCustomerForm } from './PrintshopCustomerForm.jsx'
 import { PrintshopQuoteForm } from './PrintshopQuoteForm.jsx'
 import { PrintshopInvoiceForm } from './PrintshopInvoiceForm.jsx'
@@ -25,7 +30,8 @@ import { InvoicePreview } from './InvoicePreview.jsx'
 import { InvoiceReceiptPreview } from './InvoiceReceiptPreview.jsx'
 import { OrderPreview } from './OrderPreview.jsx'
 import { PrintshopOrderForm } from './PrintshopOrderForm.jsx'
-import { buildPdf } from './docExport.js'
+import { buildPdf, downloadPdf } from './docExport.js'
+import { XvSavedQuote, XvSavedInvoice, XvSavedOrder, XvDocPicker, LinkPaymentsModal, needsPaymentLink, autoAttachPayment } from './XvSavedDocs.jsx'
 import '../../styles/printshop-forms.css'
 
 // Drag payload type for artworks dragged from the Lead Details "Artwork" panel
@@ -54,6 +60,73 @@ const money = (n, cur = 'USD') => {
   catch { return `$${v.toFixed(2)}` }
 }
 const shortDate = (d) => d ? new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'
+
+// Newest first — the extended view opens the latest saved document.
+const newestFirst = (rows) => [...(rows || [])].sort((a, b) =>
+  (Date.parse(b.created_at || b.issue_date || 0) || 0) - (Date.parse(a.created_at || a.issue_date || 0) || 0))
+
+/**
+ * Extended view: which saved document is on screen. Picks the newest unless the
+ * agent chose another in the "Q-1042 ▾" picker, and loads it in full (the list
+ * rows are only summaries). Refetches when the row's status / money changes, so a
+ * background refresh (payment landed, Draft → Sent) shows up on its own.
+ */
+function useXvSavedDoc(enabled, rows, get, notify) {
+  const [pick, setPick] = useState(null)
+  const [doc, setDoc] = useState(null)
+  const [error, setError] = useState('')
+  const [nonce, setNonce] = useState(0)     // bumped by Retry
+  const sorted = useMemo(() => newestFirst(rows), [rows])
+  const id = (pick && sorted.some((r) => r.id === pick)) ? pick : (sorted[0]?.id || null)
+  const row = sorted.find((r) => r.id === id)
+  const key = row ? [row.id, row.status, row.total, row.amount_paid, row.balance_due, row.invoice_number, row.updated_at].join('|') : ''
+  useEffect(() => {
+    if (!enabled || !id) return
+    let live = true
+    setError('')
+    get(id).then((d) => { if (live) setDoc(d) })
+      .catch((e) => {
+        if (!live) return
+        const msg = e?.message || 'The saved document could not be loaded'
+        setError(msg); notify?.(msg, 'error')
+      })
+    return () => { live = false }
+  }, [enabled, key, nonce])   // eslint-disable-line react-hooks/exhaustive-deps
+  const current = doc && doc.id === id ? doc : null
+  return { sorted, id, doc: current, error: current ? '' : error, retry: () => setNonce((n) => n + 1), setPick }
+}
+
+// Extended view: the saved document could not be loaded — say so, offer Retry,
+// and fall back to the plain list of documents.
+function XvLoadError({ error, onRetry, onShowList }) {
+  return (
+    <div className="mb-4 rounded-lg border border-dashed border-rose-200 bg-rose-50/50 p-4 text-center">
+      <p className="text-[12px] font-semibold text-rose-700">The saved document could not be loaded</p>
+      <p className="mt-1 text-[11px] text-rose-600">{error}</p>
+      <div className="mt-3 flex justify-center gap-2">
+        <button type="button" onClick={onRetry} className="rounded-md border border-rose-200 bg-white px-3 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50">Retry</button>
+        <button type="button" onClick={onShowList} className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">Show list</button>
+      </div>
+    </div>
+  )
+}
+
+// After the preview modal has rendered the document, turn it into a PDF download —
+// the same capture the preview's own Download button uses.
+function useAutoPdf(preview, selector, name, notify) {
+  const [want, setWant] = useState(false)
+  useEffect(() => {
+    if (!want || !preview) return
+    let live = true
+    const t = setTimeout(async () => {
+      try { await downloadPdf(selector, name(preview)) }
+      catch (e) { notify?.(e?.message || 'Could not build the PDF', 'error') }
+      finally { if (live) setWant(false) }
+    }, 250)
+    return () => { live = false; clearTimeout(t) }
+  }, [want, preview])   // eslint-disable-line react-hooks/exhaustive-deps
+  return [want, setWant]
+}
 
 /**
  * Everything the Customer, Quote and Invoice tabs need, loaded once. Lift this
@@ -117,11 +190,15 @@ export function usePrintshopLead(conversationId) {
    * deliberately (on first open, and after Extract) and never on every keystroke.
    */
   const [prefillVersion, setPrefillVersion] = useState(0)
-  const refreshPrefill = useCallback(async (overlay) => {
+  // Kis raaste se prefill aaya: 'order_summary' sirf Order Summary ke "Convert to Quotation" se.
+  // Quote form isi par "Created from Order Summary" dikhata hai (Extract se bhare form par nahi).
+  const [prefillSource, setPrefillSource] = useState(null)
+  const refreshPrefill = useCallback(async (overlay, source = null) => {
     if (!conversationId) return
     try {
       const prefill = await printshop.prefill(conversationId, overlay || {})
       setState((s) => ({ ...s, prefill }))
+      setPrefillSource(source)
       setPrefillVersion((v) => v + 1)
       return prefill
     } catch (e) {
@@ -131,7 +208,7 @@ export function usePrintshopLead(conversationId) {
     }
   }, [conversationId])
 
-  return { ...state, invoiceFromQuote, setInvoiceFromQuote, orderFromInvoice, setOrderFromInvoice, convertInvoice, setConvertInvoice, reload: load, reloadSilent, refreshPrefill, prefillVersion }
+  return { ...state, invoiceFromQuote, setInvoiceFromQuote, orderFromInvoice, setOrderFromInvoice, convertInvoice, setConvertInvoice, reload: load, reloadSilent, refreshPrefill, prefillVersion, prefillSource }
 }
 
 /* ── Shared pieces ────────────────────────────────────────────────────────── */
@@ -191,10 +268,12 @@ async function captureCanvas(selector, scale = 1.35) {
   // Wait only as long as the images inside actually need — the logo and the QR
   // codes — instead of a blind fixed delay, then one paint. This is what makes
   // the capture both reliable and quick.
+  // Artwork thumbnails are resized on the server on first request and can take seconds; a 1.2 s wait sent
+  // documents with the first rows' artwork and empty boxes below (owner, 1 Dec 2026). Wait up to 15 s each.
   const imgs = [...node.querySelectorAll('img')]
   await Promise.all(imgs.map((im) => im.complete
     ? null
-    : new Promise((r) => { im.onload = im.onerror = r; setTimeout(r, 1200) })))
+    : new Promise((r) => { im.addEventListener('load', r, { once: true }); im.addEventListener('error', r, { once: true }); setTimeout(r, 15000) })))
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
   const { default: html2canvas } = await import('html2canvas')
   // A screenshot, so 1.35 is crisp enough and much faster to rasterise + upload.
@@ -319,15 +398,24 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
   // sirf quotations ki list par pahunchta tha aur lagta tha kuch hua hi nahi.
   useEffect(() => { if (openCompose) setComposing(true) }, [openCompose])
 
-  // A customer with no quotations yet goes straight to the form — there is
-  // nothing to list, and one click less is one click less.
+  // Nothing to list yet — whether because the customer is new or because there
+  // is no customer on file at all — so open the form. One click less.
   useEffect(() => {
-    if (!lead.loading && lead.customer && lead.quotations.length === 0) setComposing(true)
-  }, [lead.loading, lead.customer, lead.quotations.length])
+    if (!lead.loading && lead.quotations.length === 0) setComposing(true)
+  }, [lead.loading, lead.quotations.length])
+
+  // Extended view only: the saved quotation shown in the mockup layout.
+  const xv = useXv()
+  const xvQ = useXvSavedDoc(xv && !lead.loading, lead.quotations, printshop.quotations.get, notify)
+  const [xvListMode, setXvListMode] = useState(false)   // "Show list" after a failed load
+  const [pdfWanted, setPdfWanted] = useAutoPdf(preview, '.ps-quote-print', (q) => `Quotation-${q.quote_number || ''}`, notify)
 
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
-  if (!lead.customer) return <div className="ps-embed-shell"><NoCustomerYet onGoToCustomer={onGoToCustomer} what="a quotation" /></div>
+  // No gate on a missing customer any more. The quotation form already carries
+  // the name, email, phone and addresses read out of the chat, and saving it
+  // creates the customer from exactly those fields — so sending the agent to
+  // the Customer tab first only asked for the same details twice.
 
   // Open the document so the agent can look at it and pick Image or PDF; the
   // send itself happens from the preview's buttons.
@@ -365,13 +453,37 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
     } catch (e) { notify?.(e?.message || 'Quotation could not be loaded', 'error') }
   }
 
+  // Extended view: a saved quotation opens in the mockup layout (read-only).
+  const xvHasDocs = xv && xvQ.sorted.length > 0 && !xvListMode
+  const xvSaved = xvHasDocs && !composing
+  const xvSwitch = xvHasDocs
+    ? <XvDocPicker docs={xvQ.sorted} currentId="" numberOf={(d) => d.quote_number}
+        onPick={(id) => { if (!window.confirm('Discard this unsaved quotation?')) return; xvQ.setPick(id); setComposing(false) }} />
+    : null
+
   return (
     <div className="ps-embed-shell">
-      {/* Every quotation this customer has. */}
+      {xvSaved && (xvQ.doc ? (
+        <XvSavedQuote
+          quote={xvQ.doc}
+          docs={xvQ.sorted}
+          leadNumber={lead.link?.lead_number || ''}
+          busy={pdfWanted ? 'pdf' : ''}
+          onPick={xvQ.setPick}
+          onNew={() => setComposing(true)}
+          onPreview={() => setPreview(xvQ.doc)}
+          onSend={() => openForSend(xvQ.doc)}
+          onCreateInvoice={() => convertToInvoice(xvQ.doc)}
+          onDownload={() => { setPreview(xvQ.doc); setPdfWanted(true) }}
+        />
+      ) : xvQ.error ? <XvLoadError error={xvQ.error} onRetry={xvQ.retry} onShowList={() => setXvListMode(true)} /> : <Loading />)}
+
+      {/* Every quotation this customer has. (Extended view: the picker replaces it.) */}
+      {!xvHasDocs && (
       <div className="mb-4 rounded-lg border border-slate-200">
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
           <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-            Quotations for {lead.customer.name} ({lead.quotations.length})
+            Quotations for {lead.customer?.name || lead.prefill?.customer_name || 'this lead'} ({lead.quotations.length})
           </h4>
           <button onClick={() => setComposing((c) => !c)}
             className="rounded-md bg-brand-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-700">
@@ -379,7 +491,10 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
           </button>
         </div>
         {lead.quotations.length === 0 ? (
-          <p className="px-3 py-4 text-center text-[11px] text-slate-400">No quotations yet — the form below writes the first one.</p>
+          <p className="px-3 py-4 text-center text-[11px] text-slate-400">
+            No quotations yet — the form below writes the first one
+            {lead.customer ? '' : ', and saves this lead as a customer along with it'}.
+          </p>
         ) : (
           <div className="divide-y divide-slate-100">
             {lead.quotations.map((q) => (
@@ -407,6 +522,7 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
           </div>
         )}
       </div>
+      )}
 
       {composing && (
         <PrintshopQuoteForm
@@ -417,11 +533,17 @@ export function PrintshopQuoteTab({ conversationId, lead, onGoToCustomer, onGoTo
           leadNumber={lead.link?.lead_number || ''}
           agentName={lead.agent?.name || ''}
           prefill={lead.prefill}
+          fromOrderSummary={lead.prefillSource === 'order_summary'}
           customer={lead.customer}
           savedQuote={null}
           notify={notify}
+          xvSwitch={xvSwitch}
           onCreateCustomer={onGoToCustomer}
-          onSaved={async (q) => { setComposing(false); await lead.reload(); setPreview(q) }}
+          // Extended view: stay on the just-saved quotation (shown saved) instead of
+          // closing into the list + preview.
+          onSaved={xv
+            ? async (q) => { setComposing(false); if (q?.id) xvQ.setPick(q.id); await lead.reload() }
+            : async (q) => { setComposing(false); await lead.reload(); setPreview(q) }}
           onPreview={async (id) => {
             try { setPreview(await printshop.quotations.get(id)) }
             catch (e) { notify?.(e?.message || 'Preview could not be loaded', 'error') }
@@ -451,6 +573,7 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
   const [sending, setSending] = useState(false)
   // A blank invoice the agent writes directly, without a quotation behind it.
   const [composing, setComposing] = useState(false)
+  const [linkFor, setLinkFor] = useState(null)     // invoice id whose "Link payment" picker is open
 
   // While the agent is on the Invoice tab, poll Printshop silently so a payment
   // made on the link flips the invoice to Paid / due $0 here on its own — the
@@ -461,6 +584,12 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
     const id = setInterval(() => { reloadSilent() }, 20000)
     return () => clearInterval(id)
   }, [reloadSilent, active])
+
+  // Extended view only: the saved invoice shown in the mockup layout.
+  const xv = useXv()
+  const xvI = useXvSavedDoc(xv && !lead.loading && Boolean(lead.customer), lead.invoices, printshop.invoices.get, notify)
+  const [xvListMode, setXvListMode] = useState(false)   // "Show list" after a failed load
+  const [pdfWanted, setPdfWanted] = useAutoPdf(preview, '.ps-invoice-print', (inv) => `Invoice-${inv.invoice_number || ''}`, notify)
 
   if (lead.loading) return <Loading />
   if (lead.error) return <Unavailable error={lead.error} onRetry={lead.reload} />
@@ -525,9 +654,62 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
     } finally { setSending(false) }
   }
 
+  // Just saved: put the customer's payment on it when it is unmistakably the one
+  // (exactly one free payment, equal to the total — autoAttachPayment), else ask
+  // the agent with the Link-payment picker. `meta.wantedPaid`: the agent chose
+  // "Paid" terms — the invoice was saved unpaid (no mark_paid), so Paid only
+  // comes from a real payment; with nothing to attach, say so and show the picker.
+  const attachAfterSave = async (inv, meta = {}) => {
+    if (!inv?.id) return
+    const others = lead.invoices || []
+    const r = await autoAttachPayment(inv, { notify, otherInvoices: others })
+    if (r === 'linked') {
+      await lead.reloadSilent?.()
+      try {
+        const full = await printshop.invoices.get(inv.id)
+        setPreview((p) => (p && p.id === inv.id ? full : p))
+      } catch { /* the list refresh is enough */ }
+      return
+    }
+    if (r === 'prompt' || meta.wantedPaid) {
+      if (meta.wantedPaid && r !== 'prompt') {
+        notify?.(`${inv.invoice_number} saved as unpaid — no received payment to attach yet. Link it when the money arrives.`, 'error')
+      }
+      setLinkFor(inv.id)
+    }
+  }
+
+  // Extended view: a saved invoice opens in the mockup layout (read-only) unless a
+  // new one is being written (blank, or converted from a quotation).
+  const xvHasDocs = xv && xvI.sorted.length > 0 && !xvListMode
+  const xvSaved = xvHasDocs && !quote && !composing
+  const xvSwitch = xvHasDocs
+    ? <XvDocPicker docs={xvI.sorted} currentId="" numberOf={(d) => d.invoice_number}
+        onPick={(id) => { if (!window.confirm('Discard this unsaved invoice?')) return; xvI.setPick(id); lead.setInvoiceFromQuote(null); setComposing(false) }} />
+    : null
+
   return (
     <div className="ps-embed-shell">
-      {/* Every invoice this customer has. */}
+      {xvSaved && (xvI.doc ? (
+        <XvSavedInvoice
+          conversationId={conversationId}
+          invoice={xvI.doc}
+          docs={xvI.sorted}
+          notify={notify}
+          busy={pdfWanted ? 'pdf' : ''}
+          hasOrder={lead.orders.some((o) => o.invoice_id === xvI.doc.id)}
+          onPick={xvI.setPick}
+          onNew={() => { lead.setInvoiceFromQuote(null); setComposing(true) }}
+          onPreview={(kind) => openPreview(xvI.doc, kind || 'long')}
+          onSend={() => openForSend(xvI.doc, 'long')}
+          onCreateOrder={() => convertToOrder(xvI.doc)}
+          onDownload={() => { setPreviewKind('long'); setPreview(xvI.doc); setPdfWanted(true) }}
+          onChanged={() => lead.reloadSilent?.()}
+        />
+      ) : xvI.error ? <XvLoadError error={xvI.error} onRetry={xvI.retry} onShowList={() => setXvListMode(true)} /> : <Loading />)}
+
+      {/* Every invoice this customer has. (Extended view: the picker replaces it.) */}
+      {!xvHasDocs && (
       <div className="mb-4 rounded-lg border border-slate-200">
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
           <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
@@ -570,6 +752,11 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
                   <button onClick={() => openPreview(inv.id, 'long')} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Long</button>
                   <button onClick={() => openForSend(inv, 'long')} disabled={sending}
                     className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
+                  {needsPaymentLink(inv) && (
+                    <button onClick={() => setLinkFor(inv.id)}
+                      title={isPaid(inv) ? `Marked ${inv.status} but ${money(inv.amount_paid, inv.currency)} is on it — link the payment that paid it` : 'Put a payment this customer already made on this invoice (as Multiple Payments in Printshop)'}
+                      className="rounded-md border border-emerald-300 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50">Link payment</button>
+                  )}
                   <button onClick={() => convertToOrder(inv)}
                     className="rounded-md bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-700">Convert to Sales Order</button>
                 </div>
@@ -578,6 +765,11 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
           </div>
         )}
       </div>
+      )}
+      {linkFor && (
+        <LinkPaymentsModal invoiceId={linkFor} notify={notify}
+          onClose={() => setLinkFor(null)} onLinked={() => lead.reloadSilent?.()} />
+      )}
 
       {(quote || composing) ? (
         <PrintshopInvoiceForm
@@ -588,10 +780,15 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
           agentName={lead.agent?.name || ''}
           savedInvoice={null}
           notify={notify}
-          onSaved={async (inv) => { setComposing(false); await lead.reload(); if (inv) { setPreview(inv); setPreviewKind('long') } }}
+          xvSwitch={xvSwitch}
+          // Extended view: stay on the just-saved invoice (shown saved). The form's
+          // own Preview / Short buttons still open the preview right after.
+          onSaved={xv
+            ? async (inv, meta) => { setComposing(false); lead.setInvoiceFromQuote(null); if (inv?.id) xvI.setPick(inv.id); await lead.reload(); attachAfterSave(inv, meta) }
+            : async (inv, meta) => { setComposing(false); await lead.reload(); if (inv) { setPreview(inv); setPreviewKind('long') } attachAfterSave(inv, meta) }}
           onPreview={(inv, kind) => { setPreview(inv); setPreviewKind(kind || 'long') }}
         />
-      ) : (
+      ) : xvSaved ? null : (
         <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-6 text-center text-[11px] text-slate-400">
           Press <strong>+ New Invoice</strong> to write one directly (for a walk-up order, no quotation needed),
           or pick a quotation on the Quote tab and press <strong>Convert to Invoice</strong>.
@@ -621,82 +818,180 @@ export function PrintshopInvoiceTab({ conversationId, lead, onGoToCustomer, onGo
 // One row: an invoice and its payment link. Reads the existing link; mints one
 // (finalising a draft first) only when the agent asks. Copy puts the URL on the
 // clipboard; Send to Chat drops it into the conversation as a message.
-function PaymentRow({ conversationId, invoice, notify, onChanged }) {
-  const [state, setState] = useState({ loading: true, url: null, payable: null, reason: '' })
-  const [busy, setBusy] = useState(false)
+// Raqam kab aayi. Kuch raqmon ka sirf din mehfooz hai (paid_at theek aadhi
+// raat par) — un par waqt likhna jhoot hoga, is liye tab sirf din.
+function paidWhen(iso) {
+  if (!iso) return { day: '', time: '' }
+  const d = new Date(iso)
+  if (Number.isNaN(+d)) return { day: '', time: '' }
+  const midnight = d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0
+  return {
+    day: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }),
+    time: midnight ? '' : d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }),
+  }
+}
+// "Kis zariye aayi". Stripe ke andar ka tareeqa alag khaane me aata hai
+// (Card / Apple Pay / Link) — mile to saath laga do.
+const paidVia = (p) => [p.payment_method, p.paid_via].filter(Boolean).join(' · ') || '—'
 
-  const refresh = useCallback(async () => {
-    setState((s) => ({ ...s, loading: true }))
+function ReceiptList({ conversationId, customerName, notify, invoices = [], onInvoicesChanged }) {
+  const [state, setState] = useState({ loading: true, rows: [], waiting: [], canLink: false, error: '' })
+  const [busy, setBusy] = useState('')
+  const [showAll, setShowAll] = useState(false)
+  const [putOn, setPutOn] = useState(null)        // payment being put on an invoice
+  const openInvoices = invoices.filter(needsPaymentLink)
+  const load = useCallback((quiet = false) => {
+    let dead = false
+    if (!quiet) setState((s) => ({ ...s, loading: true, error: '' }))
+    printshop.receipts(conversationId)
+      .then((d) => { if (!dead) setState({ loading: false, rows: d.payments, waiting: d.waiting, canLink: d.can_link, error: '' }) })
+      .catch((e) => { if (!dead) setState({ loading: false, rows: [], waiting: [], canLink: false, error: e?.message || 'could not load' }) })
+    return () => { dead = true }
+  }, [conversationId])
+  useEffect(() => { setShowAll(false); return load() }, [load])
+
+  // Agent ka faisla: "yeh raqam isi customer ki hai". Printshop me customer lagta hai;
+  // invoice/order par lagana Printshop staff ka kaam rehta hai.
+  const link = async (p) => {
+    if (!window.confirm(`Link ${p.payment_number} — $${Number(p.amount).toFixed(2)} from ${p.received_from_name || 'an unknown payer'} — to ${customerName || 'this customer'}?`)) return
+    setBusy(p.id)
     try {
-      const d = await printshop.invoices.paymentLink(invoice.id)
-      setState({ loading: false, url: d.url, payable: d.payable, reason: d.reason || '' })
-    } catch (e) {
-      setState({ loading: false, url: null, payable: false, reason: e?.message || 'could not load' })
-    }
-  }, [invoice.id])
-
-  useEffect(() => { refresh() }, [refresh])
-
-  const make = async () => {
-    setBusy(true)
+      await printshop.linkPayment(conversationId, p.id)
+      notify?.(`${p.payment_number} linked to ${customerName || 'this customer'}`, 'success')
+      load(true)
+    } catch (e) { notify?.(e?.response?.data?.error || e?.message || 'Could not link the payment', 'error') }
+    finally { setBusy('') }
+  }
+  const undo = async (p) => {
+    if (!window.confirm(`Undo: unlink ${p.payment_number} from ${customerName || 'this customer'}?`)) return
+    setBusy(p.id)
     try {
-      const d = await printshop.invoices.makePaymentLink(invoice.id)
-      setState({ loading: false, url: d.url, payable: true, reason: '' })
-      onChanged?.()
-      notify?.(`Payment link ready for ${invoice.invoice_number}`, 'success')
-    } catch (e) { notify?.(e?.message || 'Payment link could not be created', 'error') }
-    finally { setBusy(false) }
+      await printshop.unlinkPayment(conversationId, p.id)
+      notify?.(`${p.payment_number} unlinked`, 'success')
+      load(true)
+    } catch (e) { notify?.(e?.response?.data?.error || e?.message || 'Could not undo', 'error') }
+    finally { setBusy('') }
   }
 
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(state.url); notify?.('Link copied', 'success') }
-    catch { notify?.('Could not copy — select and copy the link manually', 'error') }
-  }
+  if (state.loading) return <p className="px-3 py-4 text-center text-[11px] text-slate-400">Loading payments…</p>
+  if (state.error) return <p className="px-3 py-3 text-[11px] text-rose-600">{state.error}</p>
 
-  const sendToChat = async () => {
-    setBusy(true)
-    try {
-      await api.post('/api/meta/send', {
-        conversationId,
-        text: `Here is the secure payment link for invoice ${invoice.invoice_number} (${money(dueOf(invoice) || invoice.total, invoice.currency)}):\n${state.url}`,
-        clientTs: Date.now(),
-        clientId: `paylink-${invoice.id}`,
-      })
-      notify?.('Payment link sent to the chat', 'success')
-    } catch (e) { notify?.(e?.message || 'Could not send the link', 'error') }
-    finally { setBusy(false) }
-  }
-
-  const paid = isPaid(invoice)
-
+  const total = state.rows.reduce((a, p) => a + (Number(p.amount) || 0), 0)
+  // Likely = raqam ke saath doosra saboot (naam / "paid" likha). Possible = sirf raqam is
+  // chat me quote hui — $50 jaisi aam raqam kai chats me hoti hai, is liye "likely" nahi.
+  const likely = state.waiting.filter((w) => w.likely || w.score >= 40)
+  const shownWaiting = showAll ? state.waiting : likely
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
-      <span className="text-[12px] font-bold text-slate-800">{invoice.invoice_number}</span>
-      <StatusChip status={invoice.status} />
-      <span className="text-[12px] font-semibold text-slate-800">{money(invoice.total, invoice.currency)}</span>
-      {dueOf(invoice) > 0
-        ? <span className="text-[11px] text-rose-600">due {money(dueOf(invoice), invoice.currency)}</span>
-        : <span className="text-[11px] font-semibold text-emerald-600">settled</span>}
-
-      <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-        {paid ? (
-          <span className="text-[11px] font-semibold text-emerald-600">✓ Paid — no link needed</span>
-        ) : state.loading ? (
-          <span className="text-[11px] text-slate-400">Checking link…</span>
-        ) : state.url ? (
-          <>
-            <a href={state.url} target="_blank" rel="noreferrer" className="max-w-[220px] truncate text-[11px] text-brand-600 underline" title={state.url}>{state.url}</a>
-            <button onClick={copy} className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">Copy</button>
-            <button onClick={sendToChat} disabled={busy} className="rounded-md bg-brand-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-brand-700 disabled:opacity-50">Send to Chat</button>
-          </>
-        ) : (
-          <button onClick={make} disabled={busy}
-            className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
-            {busy ? 'Working…' : (invoice.status === 'Draft' ? 'Finalise & get link' : 'Generate payment link')}
-          </button>
-        )}
+    <>
+      {state.waiting.length > 0 && (
+        <div className="border-b border-amber-200 bg-amber-50/60 px-3 py-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <h5 className="text-[11px] font-bold uppercase tracking-wide text-amber-800">
+              {likely.length ? `Possibly theirs — ${likely.length} payment${likely.length === 1 ? '' : 's'} with no customer` : 'Payments with no customer yet'}
+            </h5>
+            <button type="button" onClick={() => setShowAll((v) => !v)} className="text-[10.5px] font-semibold text-amber-800 underline">
+              {showAll ? 'Show matches only' : `Show all ${state.waiting.length} (last 21 days)`}
+            </button>
+          </div>
+          <p className="mt-0.5 text-[10px] text-amber-800/80">QR code, PayPal.Me and Zelle money arrives with no customer. If one is this customer's, link it — Printshop staff then put it on the invoice.</p>
+          {!shownWaiting.length && <p className="mt-1.5 text-[11px] text-slate-500">None of them looks like this customer's.</p>}
+          <div className="mt-1.5 space-y-1.5">
+            {shownWaiting.map((p) => {
+              const w = paidWhen(p.paid_at)
+              return (
+                <div key={p.id} className={`rounded-md border bg-white px-2.5 py-2 ${p.likely ? 'border-amber-300' : 'border-slate-200'}`}>
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                    <span className="text-[13px] font-bold text-slate-800">
+                      {money(p.amount, 'USD')} <span className="text-[11px] font-medium text-slate-500">· {paidVia(p)}</span>
+                      {p.likely
+                        ? <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-amber-800">Likely theirs</span>
+                        : p.score >= 40 && <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-slate-600">Possible</span>}
+                    </span>
+                    <span className="text-[11px] text-slate-500">{w.day}{w.time && <span className="text-slate-400"> · {w.time}</span>}</span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-600">
+                    From <b>{p.received_from_name || 'unknown payer'}</b>{p.payer_email && <span className="text-slate-400"> · {p.payer_email}</span>}
+                    <span className="text-slate-400"> · {p.payment_number}</span>
+                  </div>
+                  {p.reasons.length > 0 && (
+                    <ul className="mt-1 flex flex-wrap gap-1">
+                      {p.reasons.map((r) => <li key={r} className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-800">✓ {r}</li>)}
+                    </ul>
+                  )}
+                  {state.canLink && (
+                    <button type="button" disabled={busy === p.id} onClick={() => link(p)}
+                      className="mt-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+                      {busy === p.id ? 'Linking…' : 'This is their payment — link it'}
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      {!state.rows.length ? <p className="px-3 py-4 text-center text-[11px] text-slate-400">Nothing received from this customer yet.</p> : (
+      <div className="divide-y divide-slate-100">
+        {state.rows.map((p) => {
+          const w = paidWhen(p.paid_at)
+          return (
+            <div key={p.id} className="px-3 py-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <span className="text-[13px] font-bold text-emerald-700">{money(p.amount, 'USD')}</span>
+                <span className="text-[11px] text-slate-500">
+                  {w.day}{w.time && <span className="text-slate-400"> · {w.time}</span>}
+                </span>
+              </div>
+              <dl className="mt-1 grid grid-cols-[auto,1fr] gap-x-2 gap-y-0.5 text-[11px]">
+                <dt className="text-slate-400">Received via</dt>
+                <dd className="font-medium text-slate-700">{paidVia(p)}</dd>
+                <dt className="text-slate-400">Sender</dt>
+                <dd className="font-medium text-slate-700">
+                  {p.received_from_name || <span className="font-normal text-slate-400">not recorded</span>}
+                  {p.sender_account_last4 && <span className="text-slate-400"> ····{p.sender_account_last4}</span>}
+                  {p.sender_bank_name && <span className="text-slate-400"> · {p.sender_bank_name}</span>}
+                </dd>
+                {p.invoice_number && (<><dt className="text-slate-400">Invoice</dt><dd className="font-medium text-slate-700">{p.invoice_number}</dd></>)}
+                {(p.reference_no || p.transaction_id) && (
+                  <><dt className="text-slate-400">Reference</dt>
+                    <dd className="select-all break-all font-mono text-[10px] text-slate-500">{p.reference_no || p.transaction_id}</dd></>
+                )}
+              </dl>
+              {!p.invoice_id && openInvoices.length > 0 && (
+                <button type="button" onClick={() => setPutOn(p)}
+                  title="Put this payment on one of this customer's invoices (as Multiple Payments in Printshop)"
+                  className="mt-1 rounded-md border border-emerald-300 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 hover:bg-emerald-50">
+                  No invoice yet — link to an invoice
+                </button>
+              )}
+              {p.can_undo && (
+                <div className="mt-1 flex items-center gap-2 text-[10.5px] text-slate-400">
+                  <span>Linked from the CRM · not on an invoice yet</span>
+                  <button type="button" disabled={busy === p.id} onClick={() => undo(p)} className="font-semibold text-rose-600 underline disabled:opacity-50">
+                    {busy === p.id ? 'Undoing…' : 'Undo'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
-    </div>
+      )}
+      {state.rows.length > 0 && (
+        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px]">
+          <span className="font-semibold text-slate-600">{state.rows.length} payment{state.rows.length === 1 ? '' : 's'}</span>
+          <span className="font-bold text-emerald-700">{money(total, 'USD')}</span>
+        </div>
+      )}
+      {putOn && openInvoices.length > 0 && (
+        <LinkPaymentsModal
+          // The invoice whose remaining amount this payment covers, else the newest open one.
+          invoiceId={(openInvoices.find((i) => Math.abs((Number(i.total) - (Number(i.amount_paid) || 0)) - Number(putOn.amount)) <= 0.01) || openInvoices[0]).id}
+          invoices={openInvoices} preselect={[putOn.id]} notify={notify}
+          onClose={() => setPutOn(null)}
+          onLinked={() => { load(true); onInvoicesChanged?.() }} />
+      )}
+    </>
   )
 }
 
@@ -717,27 +1012,18 @@ export function PrintshopPaymentTab({ conversationId, lead, onGoToCustomer, onGo
 
   return (
     <div className="ps-embed-shell">
+      {/* Paisa kab, kaise aur kis se aaya. Link banane ka kaam apne tab me hai. */}
       <div className="rounded-lg border border-slate-200">
         <div className="border-b border-slate-200 px-3 py-2">
           <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-            Payment links for {lead.customer.name} ({lead.invoices.length} invoice{lead.invoices.length === 1 ? '' : 's'})
+            Payments received from {lead.customer.name}
           </h4>
           <p className="mt-0.5 text-[10px] text-slate-400">
-            Each invoice's own Printshop pay link — one link per invoice, the same URL the customer pays on. Copy it or send it to the chat.
+            What has actually arrived — when, how it came in, and whose name it came under.
           </p>
         </div>
-        {lead.invoices.length === 0 ? (
-          <p className="px-3 py-4 text-center text-[11px] text-slate-400">
-            No invoices yet — make one on the{' '}
-            <button onClick={onGoToInvoice} className="font-semibold text-brand-600 underline">Invoice</button> tab, and its payment link appears here.
-          </p>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {lead.invoices.map((inv) => (
-              <PaymentRow key={inv.id} conversationId={conversationId} invoice={inv} notify={notify} onChanged={lead.reload} />
-            ))}
-          </div>
-        )}
+        <ReceiptList conversationId={conversationId} customerName={lead.customer.name} notify={notify}
+          invoices={lead.invoices} onInvoicesChanged={() => lead.reloadSilent?.()} />
       </div>
     </div>
   )
@@ -798,7 +1084,7 @@ function OrderArtwork({ order, notify, onChanged }) {
             <div key={a.id} className="overflow-hidden rounded-lg border border-slate-200">
               <div className="flex h-20 items-center justify-center bg-slate-50">
                 {a.file_url && a.file_type !== 'pdf'
-                  ? <img src={a.file_url} alt={a.name} className="max-h-full max-w-full object-contain" />
+                  ? <img src={a.file_url} alt={a.name} className="max-h-full max-w-full object-contain" onError={psImgFallback} />
                   : <span className="text-[10px] text-slate-400">{(a.file_type || 'file').toUpperCase()}</span>}
               </div>
               <div className="flex items-center justify-between gap-1 px-1.5 py-1">
@@ -841,6 +1127,7 @@ function OpenOrderView({ order, notify, onArtworkChanged, onPreview }) {
 }
 
 export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, onGoToInvoice, notify, artworkSeed }) {
+  const xv = useXv()   // extended view: a saved order opens in the mockup layout
   const [openOrder, setOpenOrder] = useState(null)   // the order being worked on (full getById)
   const [preview, setPreview] = useState(null)
   const [sending, setSending] = useState(false)
@@ -898,10 +1185,15 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
 
   const onArtDragOver = (e) => {
     if (!e.dataTransfer.types.includes(ART_DRAG_MIME)) return
+    // Extended view: an artwork cell / the order form already took this drag
+    // (it called preventDefault) — no "add a DTF line" overlay over it.
+    if (e.nativeEvent.defaultPrevented) { if (dropHint) setDropHint(false); return }
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!dropHint) setDropHint(true)
   }
   const onArtDrop = (e) => {
     if (!e.dataTransfer.types.includes(ART_DRAG_MIME)) return
+    // Extended view: the order form handled this drop itself — don't also add a DTF line.
+    if (e.nativeEvent.defaultPrevented) { setDropHint(false); return }
     e.preventDefault(); setDropHint(false)
     try { applyArtworks([JSON.parse(e.dataTransfer.getData(ART_DRAG_MIME))]) } catch { /* bad payload — ignore */ }
   }
@@ -1003,6 +1295,13 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
           quote={convertInvoice ? convertQuote : null}
           seedArtworks={dtfSeed?.arts}
           seedNonce={dtfSeed?.nonce}
+          // Extended view only: the Invoice dropdown + "Import Invoice" button reuse
+          // the Invoice tab's convert path (full invoice → setConvertInvoice).
+          invoices={lead.invoices}
+          onImportInvoice={async (inv) => {
+            try { const full = await printshop.invoices.get(inv.id); lead.setConvertInvoice(full); lead.setOrderFromInvoice(null) }
+            catch (e) { notify?.(e?.message || 'Could not import the invoice', 'error') }
+          }}
           notify={notify}
           onCancel={closeForm}
           onSaved={async (order) => {
@@ -1014,7 +1313,10 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
             let full = order
             try { full = await printshop.orders.get(order.id) } catch { /* use what create returned */ }
             setOpenOrder(full)
-            setPreview(full)
+            // Extended view (1 Dec 2026): seedha agli khidki — Post-Order → Artwork Tasks, isi order par,
+            // jahan us ki artworks ka task pehle se tayyar hota hai. Normal panel me pehle jaisa preview.
+            if (xv) window.dispatchEvent(new CustomEvent('crm:artwork-tasks', { detail: { conversationId, orderId: full?.id || order.id } }))
+            else setPreview(full)
             await (lead.reloadSilent ? lead.reloadSilent() : lead.reload())
           }}
         />
@@ -1024,7 +1326,22 @@ export function PrintshopSalesOrderTab({ conversationId, lead, onGoToCustomer, o
           and a way to review + send. The order is already saved in Printshop
           (convert or create wrote it); this shows what it holds and takes the
           artwork it still needs. */}
-      {openOrder && <OpenOrderView order={openOrder} notify={notify} onArtworkChanged={() => { refreshOpen(); lead.reload() }} onPreview={async () => { try { setPreview(await printshop.orders.get(openOrder.id)) } catch (e) { notify?.(e?.message, 'error') } }} />}
+      {openOrder && !xv && <OpenOrderView order={openOrder} notify={notify} onArtworkChanged={() => { refreshOpen(); lead.reload() }} onPreview={async () => { try { setPreview(await printshop.orders.get(openOrder.id)) } catch (e) { notify?.(e?.message, 'error') } }} />}
+      {openOrder && xv && (
+        <div className="space-y-3">
+          <XvSavedOrder
+            order={openOrder}
+            docs={newestFirst(lead.orders)}
+            onPick={(id) => openExisting(id)}
+            onNew={() => { setOpenOrder(null); lead.setOrderFromInvoice(null); lead.setConvertInvoice(null); setComposing(true) }}
+            // Preview and Send both open the existing preview; its Image / PDF buttons send to the chat.
+            onPreview={async () => { try { setPreview(await printshop.orders.get(openOrder.id)) } catch (e) { notify?.(e?.message, 'error') } }}
+            onSend={async () => { try { setPreview(await printshop.orders.get(openOrder.id)) } catch (e) { notify?.(e?.message, 'error') } }}
+          />
+          {/* Artwork upload — unchanged; a work order still needs it before production. */}
+          <OrderArtwork order={openOrder} notify={notify} onChanged={() => { refreshOpen(); lead.reload() }} />
+        </div>
+      )}
 
       {preview && (
         <PreviewModal

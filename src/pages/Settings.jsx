@@ -22,6 +22,9 @@ const TABS = [
   ['replies', 'Instant Replies', 'The canned replies and their topics'],
   ['ordersummary', 'Order Summary', 'The prompt the order summary is written from'],
   ['actions', 'Quick Actions', 'Buttons in the Responses tab'],
+  ['leadtabs', 'Lead Panel Tabs', 'Which tabs show when a lead is open'],
+  ['sidebar', 'Sidebar', 'Which pages show in the left menu'],
+  ['cold', 'Cold Leads', 'Who can see chats marked Cold Lead'],
   ['connections', 'Connections', 'Meta, OpenAI, Qdrant, database'],
 ]
 
@@ -44,6 +47,18 @@ export default function Settings() {
   const [savingBiz, setSavingBiz] = useState(false)
   const [qa, setQa] = useState(null)          // quick actions (Responses tab panels)
   const [savingQa, setSavingQa] = useState(false)
+  // Lead panel ke tab: yahan sirf wo rakhe jate hain jo CHHUPANE hain, taake
+  // aage koi naya tab bane to wo khud nazar aaye.
+  const [hiddenTabs, setHiddenTabs] = useState(null)
+  const [groupedTabs, setGroupedTabs] = useState(true)
+  // Cold Lead dekhne walon ki fehrist. `coldMe` = main khud is me hoon?
+  const [coldIds, setColdIds] = useState(null)
+  const [coldMe, setColdMe] = useState(false)
+  const [coldUsers, setColdUsers] = useState([])
+  const [savingCold, setSavingCold] = useState(false)
+  const [savingTabs, setSavingTabs] = useState(false)
+  const [hiddenNav, setHiddenNav] = useState(null)
+  const [savingNav, setSavingNav] = useState(false)
 
   useEffect(() => {
     api.get('/api/meta/status').then((d) => setConn((c) => ({ ...c, meta: d }))).catch(() => {})
@@ -51,7 +66,59 @@ export default function Settings() {
     api.get('/api/qdrant/status').then((d) => setConn((c) => ({ ...c, qdrant: d }))).catch(() => {})
     api.get('/api/settings').then(setSettings).catch(() => {})
     api.get('/api/quick-actions').then(setQa).catch(() => {})
+    api.get('/api/lead-tabs').then((d) => {
+      setHiddenTabs(Array.isArray(d?.hidden) ? d.hidden : [])
+      setGroupedTabs(d?.grouped !== false)
+    }).catch(() => setHiddenTabs([]))
+    api.get('/api/sidebar-items').then((d) => setHiddenNav(Array.isArray(d?.hidden) ? d.hidden : [])).catch(() => setHiddenNav([]))
+    api.get('/api/cold-lead-viewers').then((d) => {
+      setColdIds((d?.ids || []).map(String))
+      setColdMe(d?.me === true)
+    }).catch(() => setColdIds([]))
+    // Naam dikhane ke liye — na mile to section khali reh jayega, toot-ta nahi.
+    api.get('/api/users').then((us) => setColdUsers(Array.isArray(us) ? us : (us?.data || []))).catch(() => {})
   }, [])
+
+  const LEAD_TABS = [
+    ['pending', 'Pending'], ['lead', 'Lead'], ['customer', 'Customer'],
+    ['orderhistory', 'Order Summary'], ['mockups', 'Mockups'], ['quote', 'Quote'],
+    ['invoice', 'Invoice'], ['paylink', 'Payment Link'], ['payment', 'Payment'],
+    ['order', 'Sales Order'], ['shipment', 'Shipment'], ['shipping', 'Delivery'],
+  ]
+  const toggleTab = (k) => setHiddenTabs((h) => (h || []).includes(k)
+    ? (h || []).filter((x) => x !== k)
+    : [...(h || []), k])
+  const saveTabs = async () => {
+    setSavingTabs(true)
+    try {
+      const d = await api.put('/api/lead-tabs', { hidden: hiddenTabs || [], grouped: groupedTabs })
+      setHiddenTabs(d.hidden || [])
+      setGroupedTabs(d.grouped !== false)
+      toast('Lead panel tabs saved', 'success')
+    } catch (e) { toast(e.message || 'Could not save', 'error') } finally { setSavingTabs(false) }
+  }
+
+  // Sidebar ke safhe, usi tarteeb me jaise menu me chhapte hain.
+  const NAV_ITEMS = [
+    ['leads', 'Leads'], ['inbox', 'Inbox'], ['tasks', 'Tasks'], ['payment-link', 'Payment Link'],
+    ['mentions', 'Mentions'], ['bookmarks', 'Bookmarks'], ['ai-assistant', 'AI Prompting'],
+    ['after-session', 'After Session'], ['ai-mapping', 'AI Mapping'], ['artwork-dedup', 'Artwork Dedup'],
+    ['products', 'Products'], ['catalog-admin', 'Catalog Admin'], ['gs-calculator', 'GS Price Calculator'],
+    ['crm360', 'CRM 360'], ['admin', 'Admin Panel'], ['team', 'Users'], ['roles', 'Roles & Access'],
+    ['connect-meta', 'Connect Meta'], ['integrations', 'Integrations'], ['settings', 'Settings'],
+  ]
+  const NAV_LOCKED = ['inbox', 'settings']
+  const toggleNav = (k) => setHiddenNav((h) => (h || []).includes(k)
+    ? (h || []).filter((x) => x !== k)
+    : [...(h || []), k])
+  const saveNav = async () => {
+    setSavingNav(true)
+    try {
+      const d = await api.put('/api/sidebar-items', { hidden: hiddenNav || [] })
+      setHiddenNav(d.hidden || [])
+      toast('Sidebar saved — reload to see the menu change', 'success')
+    } catch (e) { toast(e.message || 'Could not save', 'error') } finally { setSavingNav(false) }
+  }
 
   const qaUpdate = (group, i, key, val) => setQa((q) => ({ ...q, [group]: q[group].map((it, j) => j === i ? { ...it, [key]: val } : it) }))
   const qaAdd = (group) => setQa((q) => ({ ...q, [group]: [...(q[group] || []), { label: '', msg: '' }] }))
@@ -125,7 +192,7 @@ export default function Settings() {
           <div className="mx-auto flex max-w-5xl flex-col gap-5 lg:flex-row">
             {/* Sub-tabs. Chaudi screen par bagal me, chhoti par upar chips. */}
             <nav className="flex shrink-0 gap-1.5 overflow-x-auto lg:w-56 lg:flex-col lg:overflow-visible">
-              {TABS.map((t) => (
+              {TABS.filter((t) => t[0] !== 'cold' || coldMe).map((t) => (
                 <button key={t[0]} onClick={() => goTab(t[0])}
                   className={`shrink-0 rounded-xl px-3 py-2 text-left transition ${tab === t[0] ? 'bg-white shadow-sm ring-1 ring-slate-200' : 'hover:bg-white/60'}`}>
                   <span className={`block text-[13px] font-bold ${tab === t[0] ? 'text-slate-800' : 'text-slate-600'}`}>{t[1]}</span>
@@ -231,6 +298,155 @@ export default function Settings() {
                 <div className="mt-3"><OrderSummarySettings /></div>
               </section>
               </>)}
+
+              {tab === 'leadtabs' && hiddenTabs && (
+                <section className={card}>
+                  <h2 className="text-sm font-bold">Lead Panel Tabs</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    A tab switched off here does not appear when a lead is open. Lead cannot be switched off —
+                    the panel opens on it.
+                  </p>
+                  <label className="mt-3 flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                    <span>
+                      <span className="block text-sm font-semibold text-slate-700">Group the tabs</span>
+                      <span className="mt-0.5 block text-xs text-slate-500">
+                        Twelve tabs in one row do not fit a 340px panel, and fit a phone even less. Grouped, they
+                        become Lead · Sell · Fulfil — four or five at a time, none scrolled out of sight. Nothing is
+                        removed; the groups only say which part of the job you are on.
+                      </span>
+                    </span>
+                    <input type="checkbox" checked={groupedTabs} onChange={() => setGroupedTabs((x) => !x)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-brand-600" />
+                  </label>
+
+                  <div className="mt-3 grid gap-1.5 sm:grid-cols-2">
+                    {LEAD_TABS.map(([k, label]) => {
+                      const on = !hiddenTabs.includes(k)
+                      const locked = k === 'lead'
+                      return (
+                        <label key={k}
+                          className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 ${locked ? 'border-slate-100 bg-slate-50' : 'border-slate-200 hover:border-slate-300'}`}>
+                          <span className="text-sm font-medium text-slate-700">
+                            {label}
+                            {locked && <span className="ml-2 text-[10px] font-semibold uppercase text-slate-400">always</span>}
+                          </span>
+                          <input type="checkbox" checked={on} disabled={locked} onChange={() => toggleTab(k)}
+                            className="h-4 w-4 accent-brand-600 disabled:opacity-40" />
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <div className="mt-3 flex items-center gap-3">
+                    <button onClick={saveTabs} disabled={savingTabs}
+                      className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
+                      {savingTabs ? 'Saving…' : 'Save'}
+                    </button>
+                    <span className="text-xs text-slate-500">
+                      {hiddenTabs.length
+                        ? `${hiddenTabs.length} tab${hiddenTabs.length === 1 ? '' : 's'} hidden`
+                        : 'All tabs showing'}
+                    </span>
+                  </div>
+                </section>
+              )}
+
+              {tab === 'cold' && coldIds && (
+                <section className={card}>
+                  <h2 className="text-sm font-bold">Cold Leads</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    A chat tagged <b>Cold Lead</b> disappears from the whole CRM — the inbox, search and
+                    counts — for everyone except the people ticked below. They are also the only ones who
+                    can put the tag on or take it off, and taking it off brings the chat back for everyone.
+                  </p>
+                  {!coldMe ? (
+                    <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
+                      Only someone already on this list can change it.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="mt-3 grid gap-1.5 sm:grid-cols-2">
+                        {coldUsers.map((u) => {
+                          const id = String(u.id)
+                          const on = coldIds.includes(id)
+                          const self = id === String(me.id)
+                          return (
+                            <label key={id}
+                              className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 ${self ? 'border-slate-100 bg-slate-50' : 'border-slate-200 hover:border-slate-300'}`}>
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm font-medium text-slate-700">
+                                  {u.name || u.email}
+                                  {self && <span className="ml-2 text-[10px] font-semibold uppercase text-slate-400">you</span>}
+                                </span>
+                                <span className="block truncate text-[11px] text-slate-400">{u.email}</span>
+                              </span>
+                              <input type="checkbox" checked={on} disabled={self}
+                                onChange={() => setColdIds((xs) => on ? xs.filter((x) => x !== id) : [...xs, id])}
+                                className="h-4 w-4 shrink-0 accent-brand-600 disabled:opacity-40" />
+                            </label>
+                          )
+                        })}
+                      </div>
+                      <div className="mt-3 flex items-center gap-3">
+                        <button disabled={savingCold}
+                          onClick={async () => {
+                            setSavingCold(true)
+                            try {
+                              const d = await api.put('/api/cold-lead-viewers', { ids: coldIds })
+                              setColdIds((d?.ids || []).map(String))
+                              toast('Saved', 'success')
+                            } catch (e) { toast(e.message || 'Could not save', 'error') }
+                            setSavingCold(false)
+                          }}
+                          className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
+                          {savingCold ? 'Saving…' : 'Save'}
+                        </button>
+                        <span className="text-xs text-slate-500">
+                          You cannot remove yourself — the last person out would lock everyone out for good.
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </section>
+              )}
+
+              {tab === 'sidebar' && hiddenNav && (
+                <section className={card}>
+                  <h2 className="text-sm font-bold">Sidebar</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    A page switched off here is not listed in the left menu. Inbox and Settings cannot be
+                    switched off — one is the CRM&apos;s home, and without the other there is no way back here.
+                    This sits on top of permissions: a page someone has no access to was never listed for them anyway.
+                  </p>
+                  <div className="mt-3 grid gap-1.5 sm:grid-cols-2">
+                    {NAV_ITEMS.map(([k, label]) => {
+                      const on = !hiddenNav.includes(k)
+                      const locked = NAV_LOCKED.includes(k)
+                      return (
+                        <label key={k}
+                          className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 ${locked ? 'border-slate-100 bg-slate-50' : 'border-slate-200 hover:border-slate-300'}`}>
+                          <span className="text-sm font-medium text-slate-700">
+                            {label}
+                            {locked && <span className="ml-2 text-[10px] font-semibold uppercase text-slate-400">always</span>}
+                          </span>
+                          <input type="checkbox" checked={on} disabled={locked} onChange={() => toggleNav(k)}
+                            className="h-4 w-4 accent-brand-600 disabled:opacity-40" />
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <div className="mt-3 flex items-center gap-3">
+                    <button onClick={saveNav} disabled={savingNav}
+                      className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50">
+                      {savingNav ? 'Saving…' : 'Save'}
+                    </button>
+                    <span className="text-xs text-slate-500">
+                      {hiddenNav.length
+                        ? `${hiddenNav.length} page${hiddenNav.length === 1 ? '' : 's'} hidden`
+                        : 'All pages showing'}
+                    </span>
+                  </div>
+                </section>
+              )}
 
               {tab === 'actions' && (<>
   {/* Quick Reply Actions (Responses tab panels) */}
